@@ -1,0 +1,75 @@
+I am creating a cli with go,
+
+it has some parts: boot, user, ground, storage, scenario, config, core, interpreter.
+
+it should start an interactive shel cli, and communicate with user,
+
+on startup boot initialized and it initialize another sub systems,
+
+I describe all sub systems definitions and responsibilities:
+config, it must load configs from default path or path that set on environment, then if found configs load them and can use it inside app, or if it not found config files, it creates default configs, and write them in path and load them for use in app,
+
+configs includes: interpreter preferences, workspace, user info, ground info, secrets info and scenario configs(it has some part that I will describe)
+
+so config load data and other sub systems use it for initialize,
+
+after config, interpreter initialized and use a modern cli lib to communicate with user and show prompt and responses with suggestions and auto completion, and edit features.
+
+interpreter load preferences and default messages from config and work with them, and it must be able to ask info from user and show data in messages and show state like a prompt and can be show some dynamic info like a loading process with changing info, or show logs from a file until user break it, and etc
+
+interpreter communicate with user and give data from user and pass to other subsystems for processing
+
+after it, user sub system initialized, it load info from config about users and accesses, then user select account and login, with a secret method like key pass etc, it must be able to switch user and add new user or select one or update user info and secret etc, it is a guard for app to give access to actions for specific users, and users can create access and privacy and edit them and assign access to each other, then other sub systems can give user info and permissions from this sub system,
+
+after user, ground initialized, it should setup a place for work, this place can be a remote file storage or a remote shell or a local directory, informations and data store on ground processes run on ground, user can manage grounds create use select switch edit info etc,
+
+so after start shell, boot will load config and setup interpreter and select user and select ground, then start and interactive shell for communicate with system, inside this interactive shell user can change user and ground every time want, it must be abele to use multiple grounds and need to mange and user multiple users, for example a user access to a ground and another user access to another ground, and he want to use both grounds, or want to change workspace, he must be able to do this with jump command,
+
+
+so after initializing ground inside boot, storage should be initialized, this system has an interface and many implementations,
+
+the interface must be a dynamic abstract with full options for work with another systems and read and write, for example work with database or api call or read write configs or read write files etc. so we need a dynamic abstraction for interface and implementations for any system, in addition storage need to be able for dynamic implementation in app runtime, it means we need to able write some configs inside grounds and ground system load it and storage can implement a new instance with that config, for example, user can add new storage for a new database or an api, and storage can call apis or work with database etc.
+
+so after initialize storage it load static implementations that we create in code and then load dynamic implementations from config that user defined them.
+and other sub systems can work with storage for read write on other environments and systems like db file api etc, it is important that user can work with multiple grounds so storage need to be able work with multiple grounds and configs and files, storage write on ground and read from it, or connect to other systems
+
+then after initializing storage scenarios should be init,
+it use storage for load history from grounds,
+it means when user work on a ground storage can access ground scenarios and scenarios load in system and user can work with them or use system default commands that I will describe the, something like cd ls exit jump, write, define...
+
+so scenario must load somethings for mange user working space and manage it activities ,
+
+scenario load from pages that user can write and edit them, pages write on grounds and load with storage, pages can load from storage from other systems too, for example db api etc.
+
+after loading pages, a dynamic space should be rendered, space have a structure like tree or graph , space is a map for user actions and activities, spaces can dynamically load change and edit, so user abilities will dynamically changes inside app with changing space,
+
+after it user do something in space can move define write run commands and start scenarios etc , this acitivities make some info logs and data that will be store on stages,
+
+stages have tree or graph structure too, it contains information that can uses for core or making space or change them or make pages or work with storage, storage loaded data can load in stage and stage data can load on storage, core data can load on stage and stage data can load on core
+
+so scenario has some parts that is space stage and page and scenarios,
+
+this system must manage user workflow and data flow and actions and mange all flows and changes that made on interactive shell, it must make interactive shell scenarios and abilities and features dynamically with load pages and change them,
+
+
+so user after start interactive shell according to scenario can do something and work with some scenarios in a defined on dynamic space, and them manage data,
+
+in the meantime user want to made some actions and run some scripts and work with another systems, we say use can work with other systems with storage like db api etc, but if he want to run some executions and make some flow and process and mange them, here system need to a core for manage these logical processes, core must be able to run executables dynamically with some parts, core is a static system it give two thing for execute a process, a config and a template, template is a static thing that tell to core how to do procces and run what where and how, it tell actions series, then config is a data that template expect it , so we need to able create some templates dynamically for any actions and core should load them and expect a config for do that, sometimes it is possible to need extra info in runtime of execution and load them from storage,
+
+
+so boot after all initialize the core and then start the interactive shell,
+
+now user after select config account and ground can use default system commands for manage default setup change state , reset , jump , change space , access to core, access to storage , access to ground , access to scenarios , access to config, access to etc,
+
+can write scenarios on pages or define concepts as spaces and read stage or jump on another ground with another account can navigate on storages on grounds can change scenarios can load them and run dynamic scenarios can start a long scenario or a short one this some steps,
+
+with all of these user can run executions, can work with another systems, can read write somethings for use in feature, and can create templates can create routines scenarios and etc
+
+
+----
+
+this is the system definition we need to create a place holder for all of these system , it means all models dto funcs classes structs folder and files with well documented approach, to implement them after it,
+
+after these we need a plan to implement all of these system parts for a real productive system that work well,
+
+so provide me files structures and place holders for all system and make a model document for system definition that describes all of system aspects and details for implementation, then provide me the plan for implementation.
