@@ -62,178 +62,14 @@ func (b *Bootstrapper) Start() error {
 	// 2. Initialize Interpreter (early, as other systems might need to prompt via it)
 	// However, its main Run() loop is called last.
 	b.Interpreter, err = interpreter.NewShell(appConfig.Interpreter)
+	if err == nil {
+		err = InitCommands(b.Interpreter)
+	}
 	if err != nil {
 		logger.Error("Bootstrapper: Failed to initialize interpreter", "error", err)
 		return fmt.Errorf("failed to initialize interpreter: %w", err)
 	}
 	logger.Info("Bootstrapper: Interpreter initialized.")
-
-	exitCmd := commands.NewExitCommand()
-	if err := b.Interpreter.RegisterCommand(exitCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register exit command", "error", err)
-		// Decide if this is a fatal error
-	}
-
-	helpCmd := commands.NewHelpCommand()
-	if err := b.Interpreter.RegisterCommand(helpCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register help command", "error", err)
-		// Decide if this is a fatal error
-	}
-
-	loginCmd := commands.NewLoginCommand()
-	if err := b.Interpreter.RegisterCommand(loginCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register login command", "error", err)
-	}
-
-	logoutCmd := commands.NewLogoutCommand()
-	if err := b.Interpreter.RegisterCommand(logoutCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register logout command", "error", err)
-	}
-
-	whoamiCmd := commands.NewWhoamiCommand()
-	if err := b.Interpreter.RegisterCommand(whoamiCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register whoami command", "error", err)
-	}
-
-	userAddCmd := commands.NewUserAddCommand()
-	if err := b.Interpreter.RegisterCommand(userAddCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register user-add command", "error", err)
-	}
-
-	userListCmd := commands.NewUserListCommand()
-	if err := b.Interpreter.RegisterCommand(userListCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register user-list command", "error", err)
-	}
-
-	userDeleteCmd := commands.NewUserDeleteCommand()
-	if err := b.Interpreter.RegisterCommand(userDeleteCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register user-delete command", "error", err)
-	}
-
-	userSetActiveCmd := commands.NewUserSetActiveCommand()
-	if err := b.Interpreter.RegisterCommand(userSetActiveCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register user-set-active command", "error", err)
-	}
-
-	userUpdatePermsCmd := commands.NewUserUpdatePermissionsCommand()
-	if err := b.Interpreter.RegisterCommand(userUpdatePermsCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register user-update-perms command", "error", err)
-	}
-
-	groundListCmd := commands.NewGroundListCommand()
-	if err := b.Interpreter.RegisterCommand(groundListCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register ground-list command", "error", err)
-	}
-
-	groundSelectCmd := commands.NewGroundSelectCommand()
-	if err := b.Interpreter.RegisterCommand(groundSelectCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register ground-select command", "error", err)
-	}
-
-	groundCreateCmd := commands.NewGroundCreateCommand()
-	if err := b.Interpreter.RegisterCommand(groundCreateCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register ground-create command", "error", err)
-	}
-
-	groundDeleteCmd := commands.NewGroundDeleteCommand()
-	if err := b.Interpreter.RegisterCommand(groundDeleteCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register ground-delete command", "error", err)
-	}
-
-	groundUpdateCmd := commands.NewGroundUpdateCommand()
-	if err := b.Interpreter.RegisterCommand(groundUpdateCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register ground-update command", "error", err)
-	}
-
-	spaceListCmd := commands.NewSpaceListCommand()
-	if err := b.Interpreter.RegisterCommand(spaceListCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register space-list command", "error", err)
-	}
-
-	spaceSwitchCmd := commands.NewSpaceSwitchCommand()
-	if err := b.Interpreter.RegisterCommand(spaceSwitchCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register space-switch command", "error", err)
-	}
-
-	pageListCmd := commands.NewPageListCommand()
-	if err := b.Interpreter.RegisterCommand(pageListCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register page-list command", "error", err)
-	}
-
-	pageShowCmd := commands.NewPageShowCommand()
-	if err := b.Interpreter.RegisterCommand(pageShowCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register page-show command", "error", err)
-	}
-
-	stageShowCmd := commands.NewStageShowCommand()
-	if err := b.Interpreter.RegisterCommand(stageShowCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register stage-show command", "error", err)
-	}
-
-	coreTmplListCmd := commands.NewCoreTemplateListCommand()
-	if err := b.Interpreter.RegisterCommand(coreTmplListCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register core-template-list command", "error", err)
-	}
-
-	coreTmplShowCmd := commands.NewCoreTemplateShowCommand()
-	if err := b.Interpreter.RegisterCommand(coreTmplShowCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register core-template-show command", "error", err)
-	}
-
-	coreRunCmd := commands.NewCoreRunCommand()
-	if err := b.Interpreter.RegisterCommand(coreRunCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register core-run command", "error", err)
-	}
-
-	coreProcStatusCmd := commands.NewCoreProcessStatusCommand()
-	if err := b.Interpreter.RegisterCommand(coreProcStatusCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register core-process-status command", "error", err)
-	}
-
-	coreProcLogsCmd := commands.NewCoreProcessLogsCommand()
-	if err := b.Interpreter.RegisterCommand(coreProcLogsCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register core-process-logs command", "error", err)
-	}
-
-	coreProcCancelCmd := commands.NewCoreProcessCancelCommand()
-	if err := b.Interpreter.RegisterCommand(coreProcCancelCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register core-process-cancel command", "error", err)
-	}
-
-	scenarioListCmd := commands.NewScenarioListCommand()
-	if err := b.Interpreter.RegisterCommand(scenarioListCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register scenario-list command", "error", err)
-	}
-
-	scenarioRunCmd := commands.NewScenarioRunCommand()
-	if err := b.Interpreter.RegisterCommand(scenarioRunCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register scenario-run command", "error", err)
-	}
-
-	jumpCmd := commands.NewJumpCommand()
-	if err := b.Interpreter.RegisterCommand(jumpCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register jump command", "error", err)
-	}
-
-	scenarioShowCmd := commands.NewScenarioShowCommand()
-	if err := b.Interpreter.RegisterCommand(scenarioShowCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register scenario-show command", "error", err)
-	}
-
-	stageSetActiveCmd := commands.NewStageSetActiveCommand()
-	if err := b.Interpreter.RegisterCommand(stageSetActiveCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register stage-set-active command", "error", err)
-	}
-
-	pageCreateCmd := commands.NewPageCreateCommand()
-	if err := b.Interpreter.RegisterCommand(pageCreateCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register page-create command", "error", err)
-	}
-
-	pageDeleteCmd := commands.NewPageDeleteCommand()
-	if err := b.Interpreter.RegisterCommand(pageDeleteCmd); err != nil {
-		logger.Error("Bootstrapper: Failed to register page-delete command", "error", err)
-	}
 
 	// 3. Initialize Storage Manager (core component, needed by many others)
 	// The Ground manager is not yet initialized, so pass nil for now.
@@ -375,5 +211,175 @@ func (b *Bootstrapper) Stop() error {
 	// For example, saving interpreter history.
 
 	logger.Info("Bootstrapper: Farmer application shutdown complete.")
+	return nil
+}
+
+func InitCommands(s *interpreter.Shell) error {
+	exitCmd := commands.NewExitCommand()
+	if err := s.RegisterCommand(exitCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register exit command", "error", err)
+		// Decide if this is a fatal error
+	}
+
+	helpCmd := commands.NewHelpCommand()
+	if err := s.RegisterCommand(helpCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register help command", "error", err)
+		// Decide if this is a fatal error
+	}
+
+	loginCmd := commands.NewLoginCommand()
+	if err := s.RegisterCommand(loginCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register login command", "error", err)
+	}
+
+	logoutCmd := commands.NewLogoutCommand()
+	if err := s.RegisterCommand(logoutCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register logout command", "error", err)
+	}
+
+	whoamiCmd := commands.NewWhoamiCommand()
+	if err := s.RegisterCommand(whoamiCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register whoami command", "error", err)
+	}
+
+	userAddCmd := commands.NewUserAddCommand()
+	if err := s.RegisterCommand(userAddCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register user-add command", "error", err)
+	}
+
+	userListCmd := commands.NewUserListCommand()
+	if err := s.RegisterCommand(userListCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register user-list command", "error", err)
+	}
+
+	userDeleteCmd := commands.NewUserDeleteCommand()
+	if err := s.RegisterCommand(userDeleteCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register user-delete command", "error", err)
+	}
+
+	userSetActiveCmd := commands.NewUserSetActiveCommand()
+	if err := s.RegisterCommand(userSetActiveCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register user-set-active command", "error", err)
+	}
+
+	userUpdatePermsCmd := commands.NewUserUpdatePermissionsCommand()
+	if err := s.RegisterCommand(userUpdatePermsCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register user-update-perms command", "error", err)
+	}
+
+	groundListCmd := commands.NewGroundListCommand()
+	if err := s.RegisterCommand(groundListCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register ground-list command", "error", err)
+	}
+
+	groundSelectCmd := commands.NewGroundSelectCommand()
+	if err := s.RegisterCommand(groundSelectCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register ground-select command", "error", err)
+	}
+
+	groundCreateCmd := commands.NewGroundCreateCommand()
+	if err := s.RegisterCommand(groundCreateCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register ground-create command", "error", err)
+	}
+
+	groundDeleteCmd := commands.NewGroundDeleteCommand()
+	if err := s.RegisterCommand(groundDeleteCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register ground-delete command", "error", err)
+	}
+
+	groundUpdateCmd := commands.NewGroundUpdateCommand()
+	if err := s.RegisterCommand(groundUpdateCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register ground-update command", "error", err)
+	}
+
+	spaceListCmd := commands.NewSpaceListCommand()
+	if err := s.RegisterCommand(spaceListCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register space-list command", "error", err)
+	}
+
+	spaceSwitchCmd := commands.NewSpaceSwitchCommand()
+	if err := s.RegisterCommand(spaceSwitchCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register space-switch command", "error", err)
+	}
+
+	pageListCmd := commands.NewPageListCommand()
+	if err := s.RegisterCommand(pageListCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register page-list command", "error", err)
+	}
+
+	pageShowCmd := commands.NewPageShowCommand()
+	if err := s.RegisterCommand(pageShowCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register page-show command", "error", err)
+	}
+
+	stageShowCmd := commands.NewStageShowCommand()
+	if err := s.RegisterCommand(stageShowCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register stage-show command", "error", err)
+	}
+
+	coreTmplListCmd := commands.NewCoreTemplateListCommand()
+	if err := s.RegisterCommand(coreTmplListCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register core-template-list command", "error", err)
+	}
+
+	coreTmplShowCmd := commands.NewCoreTemplateShowCommand()
+	if err := s.RegisterCommand(coreTmplShowCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register core-template-show command", "error", err)
+	}
+
+	coreRunCmd := commands.NewCoreRunCommand()
+	if err := s.RegisterCommand(coreRunCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register core-run command", "error", err)
+	}
+
+	coreProcStatusCmd := commands.NewCoreProcessStatusCommand()
+	if err := s.RegisterCommand(coreProcStatusCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register core-process-status command", "error", err)
+	}
+
+	coreProcLogsCmd := commands.NewCoreProcessLogsCommand()
+	if err := s.RegisterCommand(coreProcLogsCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register core-process-logs command", "error", err)
+	}
+
+	coreProcCancelCmd := commands.NewCoreProcessCancelCommand()
+	if err := s.RegisterCommand(coreProcCancelCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register core-process-cancel command", "error", err)
+	}
+
+	scenarioListCmd := commands.NewScenarioListCommand()
+	if err := s.RegisterCommand(scenarioListCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register scenario-list command", "error", err)
+	}
+
+	scenarioRunCmd := commands.NewScenarioRunCommand()
+	if err := s.RegisterCommand(scenarioRunCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register scenario-run command", "error", err)
+	}
+
+	jumpCmd := commands.NewJumpCommand()
+	if err := s.RegisterCommand(jumpCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register jump command", "error", err)
+	}
+
+	scenarioShowCmd := commands.NewScenarioShowCommand()
+	if err := s.RegisterCommand(scenarioShowCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register scenario-show command", "error", err)
+	}
+
+	stageSetActiveCmd := commands.NewStageSetActiveCommand()
+	if err := s.RegisterCommand(stageSetActiveCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register stage-set-active command", "error", err)
+	}
+
+	pageCreateCmd := commands.NewPageCreateCommand()
+	if err := s.RegisterCommand(pageCreateCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register page-create command", "error", err)
+	}
+
+	pageDeleteCmd := commands.NewPageDeleteCommand()
+	if err := s.RegisterCommand(pageDeleteCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register page-delete command", "error", err)
+	}
 	return nil
 }
