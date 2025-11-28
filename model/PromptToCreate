@@ -23,7 +23,7 @@ after it, user sub system initialized, it load info from config about users and 
 
 after user, ground initialized, it should setup a place for work, this place can be a remote file storage or a remote shell or a local directory, informations and data store on ground processes run on ground, user can manage grounds create use select switch edit info etc,
 
-so after start shell, boot will load config and setup interpreter and select user and select ground, then start and interactive shell for communicate with system, inside this interactive shell user can change user and ground every time want, it must be abele to use multiple grounds and need to mange and user multiple users, for example a user access to a ground and another user access to another ground, and he want to use both grounds, or want to change workspace, he must be able to do this with jump command,
+so after start shell, boot will load config and setup interpreter and select user and select ground, then start an interactive shell for communicate with system, inside this interactive shell user can change user and ground every time want, it must be abele to use multiple grounds and need to mange and use multiple users, for example a user access to a ground and another user access to another ground, and he want to use both grounds, or want to change workspace, he must be able to do this with jump command,
 
 
 so after initializing ground inside boot, storage should be initialized, this system has an interface and many implementations,
