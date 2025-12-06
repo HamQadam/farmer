@@ -1,70 +1,61 @@
-/*
-Copyright © 2025 NAME HERE <EMAIL ADDRESS>
-*/
+// File: cmd/dawn.go
 package cmd
 
 import (
+	"farmer/internal/logger"
 	"farmer/system/boot"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 )
 
-// dawnCmd represents the dawn command
 var dawnCmd = &cobra.Command{
 	Use:   "dawn",
-	Short: "A brief description of Farmer command",
-	Long: `A longer description that spans multiple lines and likely contains examples
-and usage of using your command. For example:
-
-Cobra is a CLI library for Go that empowers applications.
-This application is a tool to generate the needed files
-to quickly create a Cobra application.`,
+	Short: "Start the Farmer interactive CLI",
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Println("dawn called")
-		start()
+		bootFarmer()
 	},
 }
 
 func init() {
 	rootCmd.AddCommand(dawnCmd)
-
-	// Here you will define your flags and configuration settings.
-
-	// Cobra supports Persistent Flags which will work for this command
-	// and all subcommands, e.g.:
-	// dawnCmd.PersistentFlags().String("foo", "", "A help for foo")
-
-	// Cobra supports local flags which will only run when this command
-	// is called directly, e.g.:
-	// dawnCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
 }
 
-func start() {
-
-	fmt.Println("Starting Farmer CLI Application...")
-
-	// Create a new Bootstrapper
-	// The bootstrapper will take care of initializing all subsystems.
-	// It might take an initial environment context (e.g., CLI args, env vars)
+func bootFarmer() {
 	appBootstrapper := boot.NewBootstrapper()
 
-	// Start the application lifecycle
+	// Handle Graceful Shutdown
+	shutdownChan := make(chan os.Signal, 1)
+	signal.Notify(shutdownChan, os.Interrupt, syscall.SIGTERM)
+
+	go func() {
+		sig := <-shutdownChan
+		// Ensure logger is initialized (it's idempotent) to the default file
+		// just in case Start() hadn't run yet.
+		logger.Init("farmer.log")
+		logger.Info("Received shutdown signal.", "signal", sig.String())
+
+		if err := appBootstrapper.Stop(); err != nil {
+			logger.Error("Error during shutdown.", "error", err)
+		}
+		os.Exit(0)
+	}()
+
+	// Start Application
 	if err := appBootstrapper.Start(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error during application lifecycle: %v\n", err)
-		// logger.Error("Application failed to start or run", "error", err)
+		// We print to Stderr here because if logger init failed,
+		// the user needs to know why the app died.
+		fmt.Fprintf(os.Stderr, "Fatal Error: %v\nCheck farmer.log for details.\n", err)
 		os.Exit(1)
 	}
 
-	// Optional: Teardown or cleanup if necessary, can be handled by bootstrapper's Stop method
-	// if err := appBootstrapper.Stop(); err != nil {
-	// 	fmt.Fprintf(os.Stderr, "Error during application shutdown: %v\n", err)
-	// 	// logger.Error("Application failed to stop cleanly", "error", err)
-	// 	os.Exit(1)
-	// }
-
-	fmt.Println("Farmer CLI Application finished.")
-	// logger.Info("Application shutdown complete")
-
+	// Normal Exit
+	if err := appBootstrapper.Stop(); err != nil {
+		logger.Error("Error during final cleanup.", "error", err)
+		os.Exit(1)
+	}
+	os.Exit(0)
 }

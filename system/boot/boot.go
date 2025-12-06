@@ -2,22 +2,20 @@
 package boot
 
 import (
-	"farmer/system/interpreter/commands"
-	"farmer/system/user"
-	"fmt"
-	"os"
-
-	"farmer/internal/logger" // Corrected path
-	"farmer/system/config"   // Corrected path
+	"farmer/internal/logger"
+	"farmer/system/config"
 	"farmer/system/core"
 	"farmer/system/ground"
 	"farmer/system/interpreter"
+	"farmer/system/interpreter/commands"
 	"farmer/system/scenario"
 	"farmer/system/storage"
-	"farmer/system/storage/providers/file" // Assuming FileStore is here
+	"farmer/system/storage/providers/file"
+	"farmer/system/user"
+	"fmt"
+	"os"
 )
 
-// Bootstrapper orchestrates the initialization and startup of all application subsystems.
 type Bootstrapper struct {
 	Config      *config.Manager
 	Interpreter *interpreter.Shell
@@ -26,41 +24,41 @@ type Bootstrapper struct {
 	Storage     *storage.Manager
 	Scenario    *scenario.Manager
 	Core        *core.Engine
-	// Add other necessary fields, like a global context or specific error channels
 }
 
-// NewBootstrapper creates and returns a new Bootstrapper instance.
 func NewBootstrapper() *Bootstrapper {
 	return &Bootstrapper{}
 }
 
-// Start initializes all subsystems in the correct order and starts the main application loop.
-// This is the heart of the application's startup sequence.
 func (b *Bootstrapper) Start() error {
-	// 0. Initialize Logger (should be the very first thing)
-	logger.Init() // Initialize the global logger
+	// 0. Initialize Logger
+	// Default to "farmer.log" in the current directory to keep console clean.
+	// User can override this via env var if they want logs elsewhere.
+	logFile := os.Getenv("FARMER_LOG_FILE")
+	if logFile == "" {
+		logFile = "farmer.log"
+	}
+
+	logger.Init(logFile)
 	logger.Info("Farmer Application Bootstrapper: Starting initialization...")
 
-	var err error
-
 	// 1. Initialize Configuration
-	// Determine config path: Env var > Default user config dir > Current dir fallback
-	configPath := os.Getenv("FARMER_CONFIG_PATH") // User can override with this env var
-	b.Config, err = config.NewManager(configPath) // NewManager handles default path logic
+	configPath := os.Getenv("FARMER_CONFIG_PATH")
+	var err error
+	b.Config, err = config.NewManager(configPath)
 	if err != nil {
-		// Log error before returning, as logger is initialized
 		logger.Error("Bootstrapper: Failed to initialize config manager", "error", err)
 		return fmt.Errorf("failed to initialize config manager: %w", err)
 	}
-	appConfig, err := b.Config.Load() // Load or create default config
+
+	appConfig, err := b.Config.Load()
 	if err != nil {
-		logger.Error("Bootstrapper: Failed to load application configuration", "error", err, "config_path", b.Config.GetConfigFilePath())
+		logger.Error("Bootstrapper: Failed to load application configuration", "error", err)
 		return fmt.Errorf("failed to load application configuration: %w", err)
 	}
-	logger.Info("Bootstrapper: Configuration loaded successfully.", "config_path", b.Config.GetConfigFilePath())
+	logger.Info("Bootstrapper: Configuration loaded.")
 
-	// 2. Initialize Interpreter (early, as other systems might need to prompt via it)
-	// However, its main Run() loop is called last.
+	// 2. Initialize Interpreter
 	b.Interpreter, err = interpreter.NewShell(appConfig.Interpreter)
 	if err == nil {
 		err = InitCommands(b.Interpreter)
@@ -69,109 +67,69 @@ func (b *Bootstrapper) Start() error {
 		logger.Error("Bootstrapper: Failed to initialize interpreter", "error", err)
 		return fmt.Errorf("failed to initialize interpreter: %w", err)
 	}
-	logger.Info("Bootstrapper: Interpreter initialized.")
 
-	// 3. Initialize Storage Manager (core component, needed by many others)
-	// The Ground manager is not yet initialized, so pass nil for now.
-	// It can be set later if storage needs ground-specific paths during early init,
-	// or StorageManager can be designed to get GroundManager on-demand from ApplicationContext.
-	b.Storage, err = storage.NewManager(appConfig.Storage, nil) // Pass nil for ground.Manager initially
+	// 3. Initialize Storage
+	b.Storage, err = storage.NewManager(appConfig.Storage, nil)
 	if err != nil {
 		logger.Error("Bootstrapper: Failed to initialize storage manager", "error", err)
 		return fmt.Errorf("failed to initialize storage manager: %w", err)
 	}
-	// Register essential storage provider factories (e.g., file store)
-	// This ensures that "file" type stores can be created.
 	b.Storage.RegisterProviderFactory("file", func() storage.DataStore { return &file.FileStore{} })
-	logger.Info("Bootstrapper: Storage Manager initialized and 'file' provider registered.")
 
-	// 4. Initialize User Subsystem
-	// User manager might use its own persistence or a globally configured storage.DataStore.
-	b.User, err = user.NewManager(appConfig.User, b.Storage) // Pass StorageManager
+	// 4. Initialize User
+	b.User, err = user.NewManager(appConfig.User, b.Storage)
 	if err != nil {
 		logger.Error("Bootstrapper: Failed to initialize user manager", "error", err)
 		return fmt.Errorf("failed to initialize user manager: %w", err)
 	}
-	logger.Info("Bootstrapper: User subsystem initialized.")
 
-	// Attempt to authenticate a default/guest user if configured.
-	// This is a simplified step; a real app might involve prompts via interpreter.
-	currentUser := b.User.GetCurrentUser() // Check if a user was loaded by default (e.g., persisted session)
+	// Default User Login Logic
+	currentUser := b.User.GetCurrentUser()
 	if currentUser == nil && appConfig.User.DefaultUser != "" && appConfig.User.AllowGuest {
-		logger.Info("Bootstrapper: Attempting to activate default/guest user.", "default_user", appConfig.User.DefaultUser)
-		// For guest or no-auth, secret might be empty or a predefined token.
-		// The AuthenticateCurrentUser method in user.Manager should handle this logic.
-		authedUser, authErr := b.User.AuthenticateCurrentUser(appConfig.User.DefaultUser, "") // Empty secret for guest/no-auth
-		if authErr != nil {
-			logger.Warn("Bootstrapper: Could not authenticate default user.", "user", appConfig.User.DefaultUser, "error", authErr)
-		} else {
-			currentUser = authedUser // Update current user
-			logger.Info("Bootstrapper: Default user activated.", "username", currentUser.Username)
+		authedUser, authErr := b.User.AuthenticateCurrentUser(appConfig.User.DefaultUser, "")
+		if authErr == nil {
+			currentUser = authedUser
 		}
 	}
-	if currentUser != nil {
-		logger.Info("Bootstrapper: Active user session found/set.", "username", currentUser.Username)
-	} else {
-		logger.Info("Bootstrapper: No active user session after initial user setup (might require login).")
-	}
 
-	// 5. Initialize Ground Subsystem
-	// Ground.NewManager should handle setting the default active ground if configured.
-	// It needs the current user for context (e.g., ownership, permissions).
-	b.Ground, err = ground.NewManager(appConfig.Ground, currentUser) // Pass current user
+	// 5. Initialize Ground
+	b.Ground, err = ground.NewManager(appConfig.Ground, currentUser)
 	if err != nil {
 		logger.Error("Bootstrapper: Failed to initialize ground manager", "error", err)
 		return fmt.Errorf("failed to initialize ground manager: %w", err)
 	}
-	logger.Info("Bootstrapper: Ground subsystem initialized.")
 
-	// Update Storage Manager with the initialized Ground Manager.
-	// This allows Storage Manager to resolve ground-relative paths for dynamic stores.
+	// Link Storage <-> Ground
 	if err := b.Storage.SetGroundManager(b.Ground); err != nil {
-		logger.Error("Bootstrapper: Failed to set ground manager in storage system", "error", err)
-		return fmt.Errorf("failed to set ground manager in storage system: %w", err)
+		logger.Error("Bootstrapper: Failed to link ground manager to storage", "error", err)
 	}
-	logger.Info("Bootstrapper: Ground manager linked with storage manager.")
 
 	activeGround := b.Ground.GetActiveGround()
-	if activeGround == nil {
-		// This state is problematic if subsequent systems (like Scenario) require an active ground.
-		// ground.NewManager should have errored if a default was configured but failed to activate.
-		// If no default is configured, this might be an expected state, but needs careful handling.
-		logger.Warn("Bootstrapper: No active ground is set after ground manager initialization. Subsequent initializations might be affected.")
-		// For ScenarioManager, an active ground is crucial. We must error out if it's needed and not present.
-		// The error "cannot initialize scenario manager without an active ground" will be caught by Scenario.NewManager itself.
-	} else {
-		logger.Info("Bootstrapper: Active ground confirmed.", "ground_name", activeGround.Name, "ground_type", activeGround.Type)
-		// Load dynamic storage providers for the now-active ground.
+	if activeGround != nil {
 		if err := b.Storage.LoadDynamicProvidersFromGround(activeGround); err != nil {
-			logger.Error("Bootstrapper: Failed to load dynamic storage providers for active ground.", "ground_name", activeGround.Name, "error", err)
-			return fmt.Errorf("failed to load dynamic storage providers for ground '%s': %w", activeGround.Name, err)
+			logger.Error("Bootstrapper: Failed to load dynamic storage", "error", err)
 		}
-		logger.Info("Bootstrapper: Dynamic storage providers loaded for active ground.", "ground_name", activeGround.Name)
+	} else {
+		logger.Warn("Bootstrapper: No active ground set.")
 	}
 
-	// 6. Initialize Scenario Subsystem
-	// ScenarioManager requires an active ground to load its pages, stages, etc.
-	b.Scenario, err = scenario.NewManager(appConfig.Scenario, b.Storage, activeGround) // Pass activeGround
+	// 6. Initialize Scenario
+	b.Scenario, err = scenario.NewManager(appConfig.Scenario, b.Storage, activeGround)
 	if err != nil {
 		logger.Error("Bootstrapper: Failed to initialize scenario manager", "error", err)
 		return fmt.Errorf("failed to initialize scenario manager: %w", err)
 	}
-	logger.Info("Bootstrapper: Scenario subsystem initialized.")
 
-	// 7. Initialize Core Subsystem
-	// Core engine also needs storage (for templates) and ground context.
+	// 7. Initialize Core
 	b.Core, err = core.NewEngine(appConfig.Core, b.Storage, b.Ground)
 	if err != nil {
 		logger.Error("Bootstrapper: Failed to initialize core engine", "error", err)
 		return fmt.Errorf("failed to initialize core engine: %w", err)
 	}
-	logger.Info("Bootstrapper: Core subsystem initialized.")
 
-	logger.Info("Bootstrapper: All subsystems initialized successfully. Starting interactive shell...")
+	logger.Info("Bootstrapper: Initialization complete. Handing over to Shell.")
 
-	// Prepare the application context to be passed to the interpreter's commands
+	// Prepare AppContext
 	appContext := &interpreter.ApplicationContext{
 		Config:          b.Config,
 		User:            b.User,
@@ -180,40 +138,26 @@ func (b *Bootstrapper) Start() error {
 		Scenario:        b.Scenario,
 		Core:            b.Core,
 		CommandRegistry: b.Interpreter.GetRegistry(),
-		// Logger:   logger.Get(), // If commands need direct logger access
-		// Shell:    b.Interpreter, // If commands need to call back to interpreter methods
 	}
 
-	// Start the main interactive loop of the interpreter
+	// Start Shell (Blocking)
 	if err := b.Interpreter.Run(appContext); err != nil {
-		logger.Error("Bootstrapper: Interpreter Run loop exited with error", "error", err)
-		return fmt.Errorf("interpreter error: %w", err)
+		logger.Error("Interpreter exited with error", "error", err)
+		return err
 	}
 
-	logger.Info("Bootstrapper: Farmer application interactive shell has finished.")
 	return nil
 }
 
-// Stop handles graceful shutdown of the application subsystems.
-// This should be called on application exit, e.g., via defer in main or signal handling.
 func (b *Bootstrapper) Stop() error {
-	logger.Info("Bootstrapper: Shutting down Farmer application...")
-
-	// Close subsystems in reverse order of startup, or as appropriate.
-	// For example, close storage connections, save pending data, etc.
-
+	logger.Info("Bootstrapper: Shutting down.")
 	if b.Storage != nil {
-		b.Storage.CloseAll() // Close all active datastores
-		logger.Info("Bootstrapper: Storage subsystem closed.")
+		b.Storage.CloseAll()
 	}
-
-	// Add other shutdown logic for Core, Scenario, Ground, User, Interpreter if needed.
-	// For example, saving interpreter history.
-
-	logger.Info("Bootstrapper: Farmer application shutdown complete.")
 	return nil
 }
 
+// InitCommands helper (unchanged logic, just context)
 func InitCommands(s *interpreter.Shell) error {
 	exitCmd := commands.NewExitCommand()
 	if err := s.RegisterCommand(exitCmd); err != nil {

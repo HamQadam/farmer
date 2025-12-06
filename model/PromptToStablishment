@@ -1,0 +1,66 @@
+i have a go cli program named farmer.
+
+i was design it and create it. it follows some architectures and goals and scenarios that i defined before creating.
+
+i have a doc for defining it before create.
+
+now i have a First Version that works, but that is not thing that i expects.
+
+however it work fines and have a good base, but need to develop and be established.
+
+i do not want to describe the goals and architecture, it exists on the doc for creating.
+
+here i want speak about expectations and realities of the current program and collect the facts and rules, for develop it.
+
+first of all it needs to have a better cli interceptor interface and ux, with history, command editing, arrow keys supporting,
+colors, and suggestions and autocomplete.
+
+after it its have a bad ux for commands, its list all of them on a flat way so we have many many options and will be confused.
+
+we creates the scenarios and spaces and stages and pages for this, but i can not understand the status,
+it means that we design this systems for have a better ux on running commands and scenarios,
+
+for example for manage grounds we need to assume it is a resource and we need to crud it (it is just an example not a rule about system),
+
+so for example we need: grounds create, grounds list, grounds remove.
+
+or like this: remove ground .., add ground, select ground.
+
+or do this: grounds; add, grounds; list. (it means first navigate to grounds area or space and then run scenarios)
+
+
+so for all of internal commands we needs to do theses, and after it...
+
+the important things is we need to make scenarios, commands, resources, spaces and etc dynamically on the runtime or cli program on interactive shell.
+
+
+we need to make more spaces, more areas, more domains, more logics, more commands, scenarios, resources etc.
+
+it is a dynamic interactive growable cli.
+
+and the important important important things tht idea rise from that, is the interactive ux,
+
+it means for example we want to define a professor resource, first user can able to list all of fields that professor needs,
+that one by one fill them and for example see a courses fields, user can select from exists courses with search and suggestion and auto complete
+or can starts defining a new course and when it complete navigate back to filling professor fields and add the course, or the course may have a fields that it is an object too...
+
+so user can navigate between areas (spaces) and make resources using stages
+
+
+after all of things we focus on the IO.
+
+data store, storage, data source or anything else named.
+
+we want a system that can able to connect anything possible, api, database, file, json, yaml, websocket, http, rest etc.
+
+it should be able to connect anything and read and write with the our interaction model.
+
+and then we have a core that we mange it on the internal of system and can drive it with configs and external data that we make with IO model.
+
+it means we can drive and growth the core abilities with IO (make files for configuration and pages),
+and manage it for running scenarios and steps from inside of system with user interaction.
+
+so we can make new features and run them.
+
+and interpreter needs ot integrate with abilities for suggestions and help and autocomplete.
+
