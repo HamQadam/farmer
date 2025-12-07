@@ -3,14 +3,13 @@ package commands
 
 import (
 	"context"
+	"farmer/internal/logger"
 	"farmer/system/config"
 	"farmer/system/ground/models"
+	"farmer/system/interpreter"
+	"farmer/system/user"
 	"fmt"
 	"strings"
-
-	"farmer/internal/logger"
-	"farmer/system/interpreter"
-	"farmer/system/user" // For user.ErrPermissionDenied
 )
 
 // GroundCreateCommand implements the interpreter.Command interface for creating new grounds.
@@ -33,39 +32,39 @@ func (cmd *GroundCreateCommand) Aliases() []string {
 
 // ShortDescription returns a brief summary of the command.
 func (cmd *GroundCreateCommand) ShortDescription() string {
-	return "Creates a new ground (workspace)."
+	return "Creates a new ground (workspace), supporting Local and Remote SSH."
 }
 
 // Usage returns the syntax for using the command.
-// Example: ground-create <name> --type <local|remote_shell|...> --path <path_for_local> [--config 'key1=val1,key2=val2']
 func (cmd *GroundCreateCommand) Usage() string {
-	return "ground-create <ground_name> --type <type> [type_specific_flags] [--config 'key=value,...']"
+	return "ground-create <name> --type <local|remote_shell> [flags...]"
 }
 
 // LongDescription provides a more detailed explanation of the command.
 func (cmd *GroundCreateCommand) LongDescription() string {
-	return "The ground-create command defines a new ground (workspace) in the system.\n" +
-		"You must specify a unique name for the ground and its type.\n\n" +
-		"Required flags:\n" +
-		"  --type <type>        Specify the type of ground. Supported interfaces: 'local'.\n\n" +
-		"Flags for type 'local':\n" +
-		"  --path <path>        Required. The filesystem path for the local ground directory.\n\n" +
-		// "Flags for type 'remote_shell' (Example - Not yet implemented):\n" +
-		// "  --host <hostname>    Required. Hostname or IP of the remote shell.\n" +
-		// "  --user <username>    Required. Username for SSH connection.\n" +
-		// "  --port <port_num>    Optional. SSH port (default: 22).\n" +
-		// "  --key <path_to_key>  Optional. Path to SSH private key.\n\n" +
-		"Optional flags for all interfaces:\n" +
-		"  --config 'key1=value1,key2=\"string value\",key3=123' \n" +
-		"                       A comma-separated list of key-value pairs for ground-specific configuration.\n" +
-		"                       Values with spaces or special characters should be quoted.\n" +
-		"                       Example: --config 'description=My new project,default_page=main.md'"
+	return `The ground-create command defines a new ground (workspace) in the system.
+You must specify a unique name for the ground and its type.
+
+Required Flags:
+  --type <type>        Specify the type of ground. Options: 'local', 'remote_shell'.
+
+Flags for type 'local':
+  --path <path>        Required. The filesystem path for the local ground directory.
+
+Flags for type 'remote_shell' (SSH):
+  --host <hostname>    Required. Hostname or IP of the remote server.
+  --user <username>    Required. Username for SSH connection.
+  --pass <password>    Optional. Password for SSH authentication.
+  --key  <path>        Optional. Absolute path to SSH private key (e.g., ~/.ssh/id_rsa).
+  --port <number>      Optional. SSH port (default: 22).
+  --path <remote_path> Optional. Base directory on the remote server (default: user home).
+
+Common Flags:
+  --config 'k=v,...'   A comma-separated list of extra configuration pairs.
+                       Example: --config 'description=Production Server'`
 }
 
 // parseConfigString converts a comma-separated key-value string into a map.
-// Example input: "key1=value1,key2=\"a string value\",key3=123.4"
-// Output: map[string]interface{}{"key1": "value1", "key2": "a string value", "key3": "123.4"}
-// This is a basic parser; more robust parsing might be needed for complex values.
 func parseConfigString(configStr string) (map[string]interface{}, error) {
 	configMap := make(map[string]interface{})
 	if strings.TrimSpace(configStr) == "" {
@@ -85,17 +84,12 @@ func parseConfigString(configStr string) (map[string]interface{}, error) {
 		key := strings.TrimSpace(parts[0])
 		valueStr := strings.TrimSpace(parts[1])
 
-		// Attempt to unquote if it's a quoted string
-		if (strings.HasPrefix(valueStr, "\"") && strings.HasSuffix(valueStr, "\"")) ||
-			(strings.HasPrefix(valueStr, "'") && strings.HasSuffix(valueStr, "'")) {
-			if len(valueStr) >= 2 {
-				configMap[key] = valueStr[1 : len(valueStr)-1]
-			} else { // Should not happen if HasPrefix/Suffix is true
-				configMap[key] = ""
-			}
-		} else {
-			configMap[key] = valueStr // Store as string, further type conversion could be added
+		// Remove quotes if present
+		if len(valueStr) >= 2 && ((valueStr[0] == '"' && valueStr[len(valueStr)-1] == '"') ||
+			(valueStr[0] == '\'' && valueStr[len(valueStr)-1] == '\'')) {
+			valueStr = valueStr[1 : len(valueStr)-1]
 		}
+		configMap[key] = valueStr
 	}
 	return configMap, nil
 }
@@ -103,21 +97,11 @@ func parseConfigString(configStr string) (map[string]interface{}, error) {
 // Execute runs the ground-create command.
 func (cmd *GroundCreateCommand) Execute(ctx context.Context, appContext *interpreter.ApplicationContext, args []string) error {
 	if appContext.Ground == nil {
-		logger.Error("GroundCreateCommand: Ground manager is nil in ApplicationContext.")
 		return fmt.Errorf("internal error: ground manager not available")
 	}
-	if appContext.Shell == nil {
-		logger.Error("GroundCreateCommand: Shell interface is nil in ApplicationContext.")
-		return fmt.Errorf("internal error: shell interface not available")
-	}
 
-	// Permission Check: e.g., requires "manage_grounds" or "admin" permission.
-	canCreateGrounds, permErr := appContext.User.HasPermission("manage_grounds")
-	if permErr != nil {
-		logger.Error("GroundCreateCommand: Error checking permissions.", "error", permErr)
-		return fmt.Errorf("error checking permissions: %w", permErr)
-	}
-	if !canCreateGrounds {
+	// Permission Check
+	if perm, err := appContext.User.HasPermission("manage_grounds"); err != nil || !perm {
 		return user.ErrPermissionDenied
 	}
 
@@ -128,203 +112,181 @@ func (cmd *GroundCreateCommand) Execute(ctx context.Context, appContext *interpr
 	groundName := args[0]
 	flags := args[1:]
 
-	// Parse flags (basic parsing)
-	var groundTypeStr string
-	var groundPath string // For local type
-	var groundConfigStr string
-	connectionDetails := make(map[string]interface{}) // For remote interfaces
+	// Variables to hold parsed flag values
+	var (
+		groundTypeStr   string
+		groundPath      string
+		groundConfigStr string
+		sshHost         string
+		sshUser         string
+		sshPass         string
+		sshKey          string
+		sshPort         string = "22"
+	)
 
-	i := 0
-	for i < len(flags) {
+	// Manual Flag Parsing Loop
+	for i := 0; i < len(flags); i++ {
 		flag := flags[i]
+		if i+1 >= len(flags) {
+			return fmt.Errorf("%w: missing value for flag '%s'", interpreter.ErrInvalidArgs, flag)
+		}
+		value := flags[i+1]
+
 		switch flag {
 		case "--type":
-			if i+1 < len(flags) {
-				groundTypeStr = strings.ToLower(flags[i+1])
-				i++
-			} else {
-				return fmt.Errorf("%w: missing value for --type flag", interpreter.ErrInvalidArgs)
-			}
-		case "--path": // Specific to local type
-			if i+1 < len(flags) {
-				groundPath = flags[i+1]
-				i++
-			} else {
-				return fmt.Errorf("%w: missing value for --path flag", interpreter.ErrInvalidArgs)
-			}
+			groundTypeStr = strings.ToLower(value)
+		case "--path":
+			groundPath = value
 		case "--config":
-			if i+1 < len(flags) {
-				groundConfigStr = flags[i+1]
-				i++
-			} else {
-				return fmt.Errorf("%w: missing value for --config flag", interpreter.ErrInvalidArgs)
-			}
-		// Add cases for remote connection flags like --host, --user, etc.
-		// Example for a hypothetical --host flag:
-		// case "--host":
-		// 	if i+1 < len(flags) {
-		// 		connectionDetails["host"] = flags[i+1]
-		// 		i++
-		// 	} else {
-		// 		return fmt.Errorf("%w: missing value for --host flag", interpreter.ErrInvalidArgs)
-		// 	}
+			groundConfigStr = value
+		case "--host":
+			sshHost = value
+		case "--user":
+			sshUser = value
+		case "--pass", "--password":
+			sshPass = value
+		case "--key", "--private-key":
+			sshKey = value
+		case "--port":
+			sshPort = value
 		default:
 			return fmt.Errorf("%w: unknown flag '%s'", interpreter.ErrInvalidArgs, flag)
 		}
-		i++
+		i++ // Skip value
 	}
 
 	if groundTypeStr == "" {
 		return fmt.Errorf("%w: --type flag is required", interpreter.ErrInvalidArgs)
 	}
 
+	connectionDetails := make(map[string]interface{})
 	var gType models.Type
+
 	switch groundTypeStr {
 	case string(models.Local):
 		gType = models.Local
 		if groundPath == "" {
-			return fmt.Errorf("%w: --path flag is required for ground type 'local'", interpreter.ErrInvalidArgs)
+			return fmt.Errorf("%w: --path flag is required for type 'local'", interpreter.ErrInvalidArgs)
 		}
-	// case string(ground.RemoteShell): // Example for future extension
-	// 	gType = ground.RemoteShell
-	// 	if _, ok := connectionDetails["host"]; !ok {
-	// 		return fmt.Errorf("%w: --host flag is required for ground type 'remote_shell'", interpreter.ErrInvalidArgs)
-	// 	}
-	// 	if _, ok := connectionDetails["user"]; !ok {
-	// 		return fmt.Errorf("%w: --user flag is required for ground type 'remote_shell'", interpreter.ErrInvalidArgs)
-	// 	}
+
+	case string(models.RemoteShell): // "remote_shell"
+		gType = models.RemoteShell
+		if sshHost == "" {
+			return fmt.Errorf("%w: --host is required for type 'remote_shell'", interpreter.ErrInvalidArgs)
+		}
+		if sshUser == "" {
+			return fmt.Errorf("%w: --user is required for type 'remote_shell'", interpreter.ErrInvalidArgs)
+		}
+		if sshPass == "" && sshKey == "" {
+			return fmt.Errorf("%w: either --pass or --key is required for authentication", interpreter.ErrInvalidArgs)
+		}
+
+		// Populate Connection Details
+		connectionDetails["host"] = sshHost
+		connectionDetails["user"] = sshUser
+		connectionDetails["port"] = sshPort
+		if sshPass != "" {
+			connectionDetails["password"] = sshPass
+		}
+		if sshKey != "" {
+			connectionDetails["private_key_path"] = sshKey
+		}
+		// Note: For remote_shell, 'groundPath' is optional (defaults to home), but if provided, it sets the base dir.
+
 	default:
-		return fmt.Errorf("%w: unsupported ground type '%s'. Supported interfaces: 'local'", interpreter.ErrInvalidArgs, groundTypeStr)
+		return fmt.Errorf("%w: unsupported ground type '%s'", interpreter.ErrInvalidArgs, groundTypeStr)
 	}
 
+	// Parse extra config
 	groundSpecificConfig, err := parseConfigString(groundConfigStr)
 	if err != nil {
-		return fmt.Errorf("%w: error parsing --config string: %v", interpreter.ErrInvalidArgs, err)
+		return fmt.Errorf("invalid config format: %v", err)
 	}
 
-	// Add default storage providers to the ground's config if not already present
-	// This ensures new grounds are usable with scenarios out-of-the-box.
+	// Inject Default Storage Providers if missing
+	// This ensures the new ground has 'pages', 'stages', etc. ready to go.
 	if _, ok := groundSpecificConfig["storage_providers"]; !ok {
-		// Get default app config to see how default ground storage is structured
-		// This is a bit indirect; ideally, there'd be a helper or standard template.
-		defaultAppCfg := config.GetDefaultConfig() // Using the global default config function
-		var defaultGroundStorageProviders []map[string]interface{}
-		for _, gd := range defaultAppCfg.Ground.Grounds {
-			if gd.Name == defaultAppCfg.Ground.DefaultGroundName { // Find the default ground's config
-				if sp, found := gd.Config["storage_providers"]; found {
-					if spList, listOK := sp.([]map[string]interface{}); listOK { // Direct cast
-						defaultGroundStorageProviders = spList
-						break
-					} else if spInterfaceList, interfaceListOK := sp.([]interface{}); interfaceListOK { // Cast from []interface{}
-						for _, item := range spInterfaceList {
-							if itemMap, itemMapOK := item.(map[string]interface{}); itemMapOK {
-								defaultGroundStorageProviders = append(defaultGroundStorageProviders, itemMap)
-							}
-						}
-						break
-					}
-				}
-			}
-		}
-		if len(defaultGroundStorageProviders) > 0 {
-			groundSpecificConfig["storage_providers"] = defaultGroundStorageProviders
-			logger.Info("GroundCreateCommand: Added default storage provider configurations to new ground.", "ground_name", groundName)
-		} else {
-			logger.Warn("GroundCreateCommand: Could not find default storage provider configuration to add to new ground.", "ground_name", groundName)
-		}
+		cmd.injectDefaultStorageConfig(groundSpecificConfig)
 	}
 
-	logger.Info("GroundCreateCommand: Attempting to create ground.", "name", groundName, "type", gType, "path", groundPath)
-	createdGround, createErr := appContext.Ground.CreateGround(groundName, gType, groundPath, connectionDetails, groundSpecificConfig)
-	if createErr != nil {
-		// CreateGround in ground.Manager should log details.
-		return fmt.Errorf("failed to create ground '%s': %w", groundName, createErr)
+	// Create Ground
+	logger.Info("GroundCreateCommand: Creating ground...", "name", groundName, "type", gType)
+	createdGround, err := appContext.Ground.CreateGround(groundName, gType, groundPath, connectionDetails, groundSpecificConfig)
+	if err != nil {
+		return fmt.Errorf("failed to create ground: %w", err)
 	}
 
-	appContext.Shell.ShowMessage(fmt.Sprintf("Ground '%s' (Type: %s, ID: %s) created successfully.", createdGround.Name, createdGround.Type, createdGround.ID))
+	appContext.Shell.ShowMessage(fmt.Sprintf("✅ Ground '%s' created successfully.", createdGround.Name))
+	appContext.Shell.ShowMessage(fmt.Sprintf("   ID: %s", createdGround.ID))
+	appContext.Shell.ShowMessage(fmt.Sprintf("   Type: %s", createdGround.Type))
 	if createdGround.Path != "" {
-		appContext.Shell.ShowMessage(fmt.Sprintf("Path: %s", createdGround.Path))
+		appContext.Shell.ShowMessage(fmt.Sprintf("   Path: %s", createdGround.Path))
 	}
-	logger.Info("GroundCreateCommand: Ground created.", "name", createdGround.Name, "id", createdGround.ID)
 
-	// Ask if the user wants to switch to the newly created ground
-	confirmSwitch, askErr := appContext.Shell.Ask(fmt.Sprintf("Do you want to switch to ground '%s' now? (yes/no): ", createdGround.Name))
-	if askErr == nil && strings.EqualFold(strings.TrimSpace(confirmSwitch), "yes") {
-		// Simulate calling 'ground-select' command logic
-		// This avoids direct dependency on GroundSelectCommand struct but re-uses logic pattern
-		selectCmd := NewGroundSelectCommand() // Create an instance to call its Execute
-		errSwitch := selectCmd.Execute(ctx, appContext, []string{createdGround.Name})
-		if errSwitch != nil {
-			appContext.Shell.ShowError(fmt.Sprintf("switching to new ground '%s'", createdGround.Name), errSwitch)
+	// Prompt to switch
+	confirm, _ := appContext.Shell.Ask(fmt.Sprintf("Switch to '%s' now? (y/N):", createdGround.Name))
+	if strings.HasPrefix(strings.ToLower(confirm), "y") {
+		selectCmd := NewGroundSelectCommand()
+		if err := selectCmd.Execute(ctx, appContext, []string{createdGround.Name}); err != nil {
+			appContext.Shell.ShowError("Switching ground failed", err)
 		}
-	} else if askErr != nil {
-		logger.Warn("GroundCreateCommand: Error asking to switch to new ground.", "error", askErr)
 	}
 
 	return nil
 }
 
+// injectDefaultStorageConfig copies storage layout from default config
+func (cmd *GroundCreateCommand) injectDefaultStorageConfig(targetConfig map[string]interface{}) {
+	defaultAppCfg := config.GetDefaultConfig()
+	// Find the default ground config structure
+	for _, gd := range defaultAppCfg.Ground.Grounds {
+		if gd.Name == defaultAppCfg.Ground.DefaultGroundName {
+			if sp, found := gd.Config["storage_providers"]; found {
+				// We simply copy the slice. Since it's interface{}, JSON marshaling handles it later.
+				targetConfig["storage_providers"] = sp
+				logger.Debug("GroundCreateCommand: Injected default storage providers.")
+				return
+			}
+		}
+	}
+}
+
 // Suggest provides suggestions for the ground-create command.
 func (cmd *GroundCreateCommand) Suggest(appContext *interpreter.ApplicationContext, inputLine string, cursorPos int) []string {
 	parts := strings.Fields(inputLine)
-	numArgs := len(parts)
-	currentWord := ""
-	prevWord := ""
-
-	if cursorPos > 0 && inputLine[cursorPos-1] != ' ' && numArgs > 0 {
-		currentWord = parts[numArgs-1] // User is typing current word
-	}
-	if numArgs > 1 {
-		prevWord = parts[numArgs-2]                       // If currentWord is value for a flag
-		if numArgs > 0 && inputLine[cursorPos-1] == ' ' { // If cursor is after a space, suggesting for next arg
-			prevWord = parts[numArgs-1]
-			currentWord = "" // Suggesting a new word
-		}
-	} else if numArgs == 1 && inputLine[cursorPos-1] == ' ' { // "ground-create "
-		prevWord = parts[0] // prevWord is "ground-create"
-		currentWord = ""
+	lastWord := ""
+	if len(parts) > 0 && inputLine[len(inputLine)-1] != ' ' {
+		lastWord = parts[len(parts)-1]
 	}
 
-	// Suggesting for the first argument (ground_name) - not typical for create, but for flags
-	// Suggest flags if ground_name is likely complete (i.e., after command name and first arg)
-	if (prevWord == cmd.Name() && numArgs == 2 && currentWord == "") || (numArgs > 2 && strings.HasPrefix(currentWord, "--")) {
-		availableFlags := []string{"--type", "--path", "--config"} // Add more as they are implemented
-		var suggestions []string
-		for _, flag := range availableFlags {
-			// Basic check: don't suggest if already present (can be improved)
-			used := false
-			for i := 1; i < numArgs-1; i++ {
-				if parts[i] == flag {
-					used = true
-					break
-				}
-			}
-			if !used && strings.HasPrefix(flag, currentWord) {
-				suggestions = append(suggestions, flag)
+	// List of all supported flags
+	flags := []string{"--type", "--path", "--config", "--host", "--user", "--pass", "--key", "--port"}
+
+	// 1. Suggest flags if the user is typing a flag (starts with --)
+	if strings.HasPrefix(lastWord, "--") {
+		var matches []string
+		for _, f := range flags {
+			if strings.HasPrefix(f, lastWord) {
+				matches = append(matches, f)
 			}
 		}
-		return suggestions
+		return matches
 	}
 
-	// Suggest values for --type
-	if prevWord == "--type" {
-		supportedTypes := []string{string(models.Local) /*, string(ground.RemoteShell) */}
-		var suggestions []string
-		for _, t := range supportedTypes {
-			if strings.HasPrefix(t, currentWord) {
-				suggestions = append(suggestions, t)
-			}
+	// 2. Suggest values for specific flags based on previous word
+	if len(parts) > 1 {
+		prevWord := parts[len(parts)-2]
+		// If cursor is at the end of the line (space after prevWord), we check prevWord
+		if inputLine[len(inputLine)-1] != ' ' {
+			// user is typing value, handled by prefix logic above, but here we need context
+			// Actually, simple suggestion logic is tricky without a lexer.
+			// Let's assume we are just completing flags for now.
+		} else {
+			prevWord = parts[len(parts)-1]
 		}
-		return suggestions
-	}
 
-	// Suggest values for --path (could be directory completion - complex)
-	if prevWord == "--path" {
-		// Directory/path completion is advanced. For now, no specific suggestions for path value.
-		// Could suggest relative common paths like "./" or "../"
-		// Or use filepath.Glob with currentWord + "*" if it's a partial path
-		if currentWord == "" || strings.HasPrefix("./", currentWord) || strings.HasPrefix("../", currentWord) {
-			// return []string{"./", "../"} // Very basic
+		if prevWord == "--type" {
+			return []string{"local", "remote_shell"}
 		}
 	}
 

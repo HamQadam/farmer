@@ -6,11 +6,12 @@ import (
 	"farmer/internal/utils"
 	"farmer/system/ground/models"
 	"farmer/system/storage"
-	_ "fmt"
 	"strings"
 )
 
-const groundCollection = "grounds"
+// groundCollection is empty because the underlying DataStore is already
+// initialized with the 'grounds' directory as its base path.
+const groundCollection = ""
 
 // FileGroundStore implements ground.Store
 type FileGroundStore struct {

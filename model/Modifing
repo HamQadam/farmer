@@ -1,0 +1,36 @@
+we need to fix some things on this cli in this version.
+
+it now have a good interpreter and can manage spaces and can make new grounds and users and store them,
+when we must login for continue on bootstrap.
+
+now it must be better, first of all it is important to load configs and work whit them,
+config has a default value and default directory, directory must override with env vars,
+and configs can change and configure on inside farmer interactions, user can step by step change configs,
+
+and it aims that it not use somethings that configured on configs like goodbye message and etc.
+
+and another thing that need to fix, is directories and storages and ground and user and files etc,
+
+now when farmer want to bootstrap make files for store grounds and users and pages and stages on different directories,
+
+and it not loaded from config files, but must load a workspace name and another things that need then save all of them on it
+and we now have first user and grounds on default config but also save them inside files, it have not god implementation,
+
+so we need fix config and can configure with interaction, and manage files and directories and secrets with configs,
+
+and another thing that we need to make attention is access of users to grounds,
+it means any user can have different grounds, so secrets users and grounds must handle with config
+
+then when ground is initialized and selected then farmer can make all of another things on that and save or read,
+
+and after all it is so so so important that can manage grounds, on local remote api etc, like ssh rest http we etc , all of them must be implemented.
+
+and then we can work with storage on a ground that storage itself can work with anything, ssh, rest, api, ws, file, db, etc.
+
+storage must read and write on anything with any protocol.
+
+after it we manage stages and scenarios and pages with storage on our ground , then core execute scenarios and steps.
+
+all of theses must be convergenced.
+
+anything must not have incompability with other systems, for example storage , config, scenario stage and ground, all of them must be integrated.

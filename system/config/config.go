@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"gopkg.in/yaml.v3" // YAML library for configuration file parsing
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -14,82 +14,150 @@ const (
 	AppName = "farmer"
 	// ConfigFileName is the default name of the configuration file.
 	ConfigFileName = "config.yaml"
+	// EnvPrefix is the prefix for environment variables overriding config.
+	EnvPrefix = "FARMER"
 )
 
 // Manager handles loading, saving, and accessing application configuration.
+// It ensures that configuration can be sourced from files, environment variables,
+// or default values, and enforces a unified workspace structure.
 type Manager struct {
 	configFilePath string     // Full path to the configuration file
 	appConfig      *AppConfig // The loaded application configuration
 }
 
 // NewManager creates a new config Manager.
-// configPath can be an absolute path to a config file.
-// If an empty string is provided for configPath, it determines a default path
-// (e.g., ~/.farmer/config.yaml on Linux/macOS, or %APPDATA%\Farmer\config.yaml on Windows).
+// It determines the configuration file path in the following priority:
+// 1. Explicit path passed as argument.
+// 2. Path defined in FARMER_CONFIG_PATH environment variable.
+// 3. Default OS user config directory.
 func NewManager(configPath string) (*Manager, error) {
-	if configPath == "" {
-		// Determine default config directory based on OS
-		userConfigDir, err := os.UserConfigDir()
-		if err != nil {
-			// Fallback to current directory if user config dir is not available
-			// This is less ideal for user-specific configs but provides a fallback.
-			fmt.Printf("Warning: Could not get user config directory: %v. Using current directory for config.\n", err)
-			cwd, errCwd := os.Getwd()
-			if errCwd != nil {
-				return nil, fmt.Errorf("failed to get current working directory as fallback for config: %w", errCwd)
-			}
-			configPath = filepath.Join(cwd, AppName+"_"+ConfigFileName) // e.g., ./farmer_config.yaml
-		} else {
-			configPath = filepath.Join(userConfigDir, AppName, ConfigFileName) // e.g., ~/.config/farmer/config.yaml
-		}
+	// 1. If explicit path provided, use it.
+	if configPath != "" {
+		return &Manager{configFilePath: configPath}, nil
 	}
 
+	// 2. Check Environment Variable for Config Path
+	if envPath := os.Getenv("FARMER_CONFIG_PATH"); envPath != "" {
+		return &Manager{configFilePath: envPath}, nil
+	}
+
+	// 3. Default to User Config Directory
+	userConfigDir, err := os.UserConfigDir()
+	if err != nil {
+		// Fallback to current working directory if user config dir is unavailable
+		cwd, errCwd := os.Getwd()
+		if errCwd != nil {
+			return nil, fmt.Errorf("failed to get current working directory as fallback: %w", errCwd)
+		}
+		// e.g., ./farmer_config.yaml
+		return &Manager{
+			configFilePath: filepath.Join(cwd, AppName+"_"+ConfigFileName),
+		}, nil
+	}
+
+	// e.g., ~/.config/farmer/config.yaml
 	return &Manager{
-		configFilePath: configPath,
+		configFilePath: filepath.Join(userConfigDir, AppName, ConfigFileName),
 	}, nil
 }
 
-// Load reads the configuration file from disk. If the file doesn't exist,
-// it creates a default configuration using GetDefaultConfig() and saves it to the path.
-// It returns the loaded (or newly created and saved) AppConfig.
+// Load reads the configuration. It follows this sequence:
+// 1. Initializes default values.
+// 2. Loads from YAML file if it exists (creating it if not).
+// 3. Overrides values with environment variables.
+// 4. Resolves relative paths to ensure they reside within the configured Workspace.
 func (m *Manager) Load() (*AppConfig, error) {
-	// Check if the config file exists
-	if _, err := os.Stat(m.configFilePath); os.IsNotExist(err) {
-		fmt.Printf("Configuration file not found at %s. Creating default configuration.\n", m.configFilePath)
-		defaultConfig := GetDefaultConfig() // Get the default configuration structure
-		if errSave := m.save(defaultConfig); errSave != nil {
-			// If saving the default config fails, return the error
-			return nil, fmt.Errorf("failed to save default config to %s: %w", m.configFilePath, errSave)
+	// 1. Initialize with Defaults
+	cfg := GetDefaultConfig()
+
+	// 2. Load from File if exists
+	if _, err := os.Stat(m.configFilePath); err == nil {
+		data, err := os.ReadFile(m.configFilePath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read config file at %s: %w", m.configFilePath, err)
 		}
-		m.appConfig = defaultConfig // Set the manager's current config to the default one
-		fmt.Printf("Default configuration successfully created and saved to %s.\n", m.configFilePath)
-		return m.appConfig, nil
-	} else if err != nil {
-		// Other errors during stat (e.g., permission issues)
-		return nil, fmt.Errorf("failed to check config file %s: %w", m.configFilePath, err)
+		if err := yaml.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("failed to parse config YAML: %w", err)
+		}
+		fmt.Printf("Configuration successfully loaded from %s\n", m.configFilePath)
+	} else {
+		// Create default file if not exists
+		fmt.Printf("Config file not found. Creating default at %s\n", m.configFilePath)
+		if err := m.save(cfg); err != nil {
+			return nil, fmt.Errorf("failed to save default config: %w", err)
+		}
 	}
 
-	// If the file exists, read and unmarshal it
-	data, err := os.ReadFile(m.configFilePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read config file %s: %w", m.configFilePath, err)
-	}
+	// 3. Override with Environment Variables
+	m.overrideWithEnv(cfg)
 
-	var cfg AppConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal config data from %s: %w", m.configFilePath, err)
-	}
+	// 4. Resolve Workspace Paths
+	// This ensures all data (users, grounds, history) is stored inside the workspace
+	// unless explicitly configured with an absolute path.
+	m.resolveWorkspacePaths(cfg)
 
-	m.appConfig = &cfg // Set the manager's current config to the loaded one
-	fmt.Printf("Configuration successfully loaded from %s.\n", m.configFilePath)
+	m.appConfig = cfg
 	return m.appConfig, nil
 }
 
-// save writes the given AppConfig to the config file path stored in the Manager.
-// It marshals the AppConfig to YAML and writes it to the file, creating directories if necessary.
+// resolveWorkspacePaths normalizes paths. If a path is relative, it is anchored
+// to the Workspace.DefaultPath.
+func (m *Manager) resolveWorkspacePaths(cfg *AppConfig) {
+	// Default workspace to user's home directory if not set
+	if cfg.Workspace.DefaultPath == "" {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			cfg.Workspace.DefaultPath = filepath.Join(home, ".farmer_workspace")
+		} else {
+			cfg.Workspace.DefaultPath = "./farmer_workspace" // Fallback
+		}
+	}
+	wsPath := cfg.Workspace.DefaultPath
+
+	// Helper to anchor relative paths to workspace
+	anchor := func(path string, defaultSubDir string) string {
+		if path == "" {
+			return filepath.Join(wsPath, defaultSubDir)
+		}
+		if filepath.IsAbs(path) {
+			return path
+		}
+		return filepath.Join(wsPath, path)
+	}
+
+	// Anchor critical paths to the workspace
+	cfg.User.PersistPath = anchor(cfg.User.PersistPath, "users")
+	cfg.Ground.PersistPath = anchor(cfg.Ground.PersistPath, "grounds")
+	cfg.Interpreter.HistoryFile = anchor(cfg.Interpreter.HistoryFile, "history.log")
+}
+
+// overrideWithEnv checks for specific environment variables and overrides configuration.
+// This allows for dynamic configuration in containerized or script-driven environments.
+func (m *Manager) overrideWithEnv(cfg *AppConfig) {
+	// Workspace Overrides
+	if v := os.Getenv("FARMER_WORKSPACE_PATH"); v != "" {
+		cfg.Workspace.DefaultPath = v
+	}
+
+	// User Overrides
+	if v := os.Getenv("FARMER_DEFAULT_USER"); v != "" {
+		cfg.User.DefaultUser = v
+	}
+
+	// Interpreter Overrides
+	if v := os.Getenv("FARMER_PROMPT_STYLE"); v != "" {
+		cfg.Interpreter.Prompt = v
+	}
+
+	// Add more overrides here as needed.
+	// In a more advanced version, this could use reflection to map "FARMER_SECTION_KEY".
+}
+
+// save writes the current configuration to disk.
 func (m *Manager) save(configToSave *AppConfig) error {
 	if configToSave == nil {
-		return fmt.Errorf("cannot save a nil configuration")
+		return fmt.Errorf("cannot save nil configuration")
 	}
 
 	data, err := yaml.Marshal(configToSave)
@@ -98,45 +166,35 @@ func (m *Manager) save(configToSave *AppConfig) error {
 	}
 
 	// Ensure the directory for the config file exists
-	configDir := filepath.Dir(m.configFilePath)
-	if err := os.MkdirAll(configDir, 0750); err != nil { // drwxr-x---
-		return fmt.Errorf("failed to create config directory %s: %w", configDir, err)
+	dir := filepath.Dir(m.configFilePath)
+	if err := os.MkdirAll(dir, 0750); err != nil {
+		return fmt.Errorf("failed to create config directory %s: %w", dir, err)
 	}
 
-	// Write the file with restricted permissions (owner read/write)
-	if err := os.WriteFile(m.configFilePath, data, 0600); err != nil { // -rw-------
-		return fmt.Errorf("failed to write config file %s: %w", m.configFilePath, err)
+	// Write file with restricted permissions
+	if err := os.WriteFile(m.configFilePath, data, 0600); err != nil {
+		return fmt.Errorf("failed to write config file: %w", err)
 	}
-	// fmt.Printf("Configuration successfully saved to %s\n", m.configFilePath) // Can be noisy if called often
 	return nil
 }
 
-// Get returns the currently loaded application configuration.
-// If no configuration has been loaded yet, it attempts to load it first.
-func (m *Manager) Get() (*AppConfig, error) {
-	if m.appConfig == nil {
-		// Attempt to load if not already loaded (e.g., if Get is called before Load)
-		if _, err := m.Load(); err != nil {
-			return nil, fmt.Errorf("failed to auto-load configuration on Get(): %w", err)
-		}
-	}
-	if m.appConfig == nil {
-		// This should ideally not be reached if Load() works correctly or creates a default.
-		return nil, fmt.Errorf("configuration is nil even after attempting to load")
-	}
-	return m.appConfig, nil
-}
-
-// SaveCurrentConfig saves the in-memory AppConfig (m.appConfig) to the configuration file.
-// This is useful after modifying the configuration programmatically.
+// SaveCurrentConfig saves the currently loaded configuration to disk.
 func (m *Manager) SaveCurrentConfig() error {
 	if m.appConfig == nil {
-		return fmt.Errorf("no configuration loaded to save; call Load() first or ensure a default config was set")
+		return fmt.Errorf("no configuration loaded to save")
 	}
 	return m.save(m.appConfig)
 }
 
-// GetConfigFilePath returns the path to the configuration file being managed.
+// Get returns the loaded configuration. If not loaded, it attempts to load it.
+func (m *Manager) Get() (*AppConfig, error) {
+	if m.appConfig == nil {
+		return m.Load()
+	}
+	return m.appConfig, nil
+}
+
+// GetConfigFilePath returns the path to the managed configuration file.
 func (m *Manager) GetConfigFilePath() string {
 	return m.configFilePath
 }

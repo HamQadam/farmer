@@ -9,7 +9,10 @@ import (
 	"strings"
 )
 
-const userCollection = "users"
+// userCollection is empty because the underlying DataStore is already
+// initialized with the 'users' directory as its base path.
+// Setting this to "users" would create a redundant subdirectory (e.g., .../users/users/...).
+const userCollection = ""
 
 type FileUserStore struct {
 	dataStore storage.DataStore
@@ -33,7 +36,7 @@ func (fus *FileUserStore) UpdateUser(user *models.User) error {
 	return fus.SaveUser(user)
 }
 
-// SaveUser (Internal helper or interface method)
+// SaveUser writes the user struct to the store.
 func (fus *FileUserStore) SaveUser(user *models.User) error {
 	key := userKey(user.Username)
 	data, err := json.MarshalIndent(user, "", "  ")
@@ -60,7 +63,7 @@ func (fus *FileUserStore) GetUserByUsername(username string) (*models.User, erro
 	return &usr, nil
 }
 
-// GetUserByID retrieves a user by ID (Scans all users, slower but necessary for file-based).
+// GetUserByID retrieves a user by ID (Scans all users).
 func (fus *FileUserStore) GetUserByID(userID string) (*models.User, error) {
 	allUsers, err := fus.ListUsers()
 	if err != nil {
@@ -75,7 +78,7 @@ func (fus *FileUserStore) GetUserByID(userID string) (*models.User, error) {
 	return nil, ErrUserNotFound
 }
 
-// DeleteUser deletes by ID (Needs to find username first to know the file key).
+// DeleteUser deletes by ID.
 func (fus *FileUserStore) DeleteUser(userID string) error {
 	user, err := fus.GetUserByID(userID)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"farmer/system/ground/models"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -90,14 +91,23 @@ func (lp *LocalProvider) GetPath(g *models.Ground) (string, error) {
 	return g.Path, nil
 }
 
-// ExecuteCommand for a LocalProvider is typically not used for running arbitrary shell commands
-// in the same way a RemoteShellProvider would. The Core subsystem is usually responsible for
-// executing local commands or scripts. This method could be implemented to run a command
-// specifically chrooted or sandboxed within the ground's directory if needed,
-// but for now, it returns an error indicating it's not the primary way to run local commands.
+// ExecuteCommand executes a local command inside the ground's directory.
 func (lp *LocalProvider) ExecuteCommand(g *models.Ground, command string, args ...string) (string, error) {
-	logger.Warn("LocalProvider: ExecuteCommand called. For local execution, prefer using the Core subsystem.", "ground_name", g.Name, "command", command)
-	return "", fmt.Errorf("ExecuteCommand is not the primary method for local execution; use the Core subsystem or direct os/exec calls with ground path as CWD")
+	if g.Path == "" {
+		return "", fmt.Errorf("ground path is not set")
+	}
+
+	logger.Debug("LocalProvider: Executing local command.", "cmd", command, "dir", g.Path)
+
+	cmd := exec.Command(command, args...)
+	cmd.Dir = g.Path
+
+	// CombinedOutput runs the command and returns its standard output and standard error.
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("local command failed: %w", err)
+	}
+	return string(out), nil
 }
 
 // ListFiles lists files and directories within the specified 'relativePath' inside the ground.

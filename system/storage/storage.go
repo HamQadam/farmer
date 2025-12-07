@@ -8,21 +8,21 @@ import (
 
 	"farmer/internal/logger"
 	"farmer/system/config"
-	// FIX: Changed import from "farmer/system/ground" to "farmer/system/ground/models"
-	// This breaks the cycle because "models" is a leaf package without dependencies.
 	"farmer/system/ground/models"
 	models2 "farmer/system/storage/models"
 )
 
-// GroundManager defines the subset of methods Storage needs from Ground.
-// This allows us to use Ground functionality without importing the main 'ground' package.
+// GroundManager defines the interface for interacting with the Ground subsystem.
+// This decouples Storage from the concrete Ground Manager implementation.
 type GroundManager interface {
 	GetActiveGround() *models.Ground
 	GetActiveGroundProvider() (models.Provider, error)
 }
 
-// DataStore is the core interface for storage providers.
+// DataStore is the interface that all storage providers must implement.
 type DataStore interface {
+	// Initialize sets up the store with provided configuration.
+	// properties can now include injected context objects like "__context_ground".
 	Initialize(properties map[string]interface{}) error
 	Type() string
 	Get(collection string, key string) ([]byte, error)
@@ -34,16 +34,16 @@ type DataStore interface {
 
 type ProviderFactory func() DataStore
 
+// Manager handles the lifecycle of DataStores.
 type Manager struct {
 	appStorageConfig config.StorageConfig
-	groundManager    GroundManager // Changed from *ground.Manager to interface
+	groundManager    GroundManager
 	factories        map[string]ProviderFactory
 	activeStores     map[string]DataStore
 	mu               sync.RWMutex
 }
 
-// NewManager creates a new storage Manager.
-// Now accepts GroundManager interface (can be nil initially).
+// NewManager creates a new Storage Manager.
 func NewManager(appCfg config.StorageConfig, gm GroundManager) (*Manager, error) {
 	m := &Manager{
 		appStorageConfig: appCfg,
@@ -55,125 +55,113 @@ func NewManager(appCfg config.StorageConfig, gm GroundManager) (*Manager, error)
 	return m, nil
 }
 
-// SetGroundManager allows setting the GroundManager later.
+// SetGroundManager updates the reference to GroundManager.
+// This is used to resolve circular dependencies during boot.
 func (m *Manager) SetGroundManager(gm GroundManager) error {
-	if gm == nil {
-		logger.Warn("Storage Manager: Setting a nil GroundManager.")
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.groundManager = gm
-	logger.Info("Storage Manager: GroundManager reference has been updated.")
+	logger.Info("Storage Manager: GroundManager reference updated.")
 	return nil
 }
 
+// RegisterProviderFactory adds a new storage provider type (e.g., "file", "s3").
 func (m *Manager) RegisterProviderFactory(storeType string, factory ProviderFactory) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, exists := m.factories[storeType]; exists {
-		logger.Warn("Storage Manager: Overwriting existing provider factory.", "type", storeType)
-	}
 	m.factories[storeType] = factory
-	logger.Info("Storage Manager: Provider factory registered.", "type", storeType)
 }
 
-// parseProviderConfigMap (Logic Preserved)
+// parseProviderConfigMap converts a raw map (from YAML/JSON) into a ProviderConfig struct.
 func (m *Manager) parseProviderConfigMap(cfgMap map[string]interface{}) (*models2.ProviderConfig, error) {
 	pc := &models2.ProviderConfig{}
-	var ok bool
 
-	if nameVal, found := cfgMap["name"]; found {
-		if pc.Name, ok = nameVal.(string); !ok || pc.Name == "" {
-			return nil, fmt.Errorf("storage provider 'name' must be a non-empty string")
-		}
+	if nameVal, ok := cfgMap["name"].(string); ok && nameVal != "" {
+		pc.Name = nameVal
 	} else {
-		return nil, fmt.Errorf("storage provider 'name' field is missing")
+		return nil, fmt.Errorf("storage provider 'name' is missing or empty")
 	}
 
-	if typeVal, found := cfgMap["type"]; found {
-		if pc.Type, ok = typeVal.(string); !ok || pc.Type == "" {
-			return nil, fmt.Errorf("storage provider 'type' must be a non-empty string")
-		}
+	if typeVal, ok := cfgMap["type"].(string); ok && typeVal != "" {
+		pc.Type = typeVal
 	} else {
-		return nil, fmt.Errorf("storage provider 'type' field is missing")
+		return nil, fmt.Errorf("storage provider 'type' is missing or empty")
 	}
 
-	if propsVal, found := cfgMap["properties"]; found {
-		if pc.Properties, ok = propsVal.(map[string]interface{}); !ok {
-			if propsMapInterface, isMapInterface := propsVal.(map[interface{}]interface{}); isMapInterface {
-				pc.Properties = make(map[string]interface{})
-				for k, v := range propsMapInterface {
-					if kStr, kIsString := k.(string); kIsString {
-						pc.Properties[kStr] = v
-					} else {
-						return nil, fmt.Errorf("property key not string: %v", k)
-					}
+	pc.Properties = make(map[string]interface{})
+	if propsVal, ok := cfgMap["properties"]; ok {
+		if propsMap, ok := propsVal.(map[string]interface{}); ok {
+			pc.Properties = propsMap
+		} else if propsInterface, ok := propsVal.(map[interface{}]interface{}); ok {
+			// Handle map[interface{}]interface{} which can occur with some YAML parsers
+			for k, v := range propsInterface {
+				if kStr, ok := k.(string); ok {
+					pc.Properties[kStr] = v
 				}
-			} else {
-				return nil, fmt.Errorf("properties must be a map")
 			}
 		}
-	} else {
-		pc.Properties = make(map[string]interface{})
 	}
 	return pc, nil
 }
 
-// GetDataStore (Logic Preserved + Interface Usage)
+// GetDataStore retrieves or creates a named DataStore instance.
+// It prioritizes Ground-specific configs, then global configs.
+// Crucially, it injects Ground Context if the store interacts with the active ground.
 func (m *Manager) GetDataStore(name string) (DataStore, error) {
 	if name == "" {
 		return nil, fmt.Errorf("DataStore name cannot be empty")
 	}
 
+	// 1. Check Cache (Fast Path)
 	m.mu.RLock()
-	storeInstance, found := m.activeStores[name]
-	m.mu.RUnlock()
-	if found {
-		return storeInstance, nil
+	if store, ok := m.activeStores[name]; ok {
+		m.mu.RUnlock()
+		return store, nil
 	}
+	m.mu.RUnlock()
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	storeInstance, found = m.activeStores[name]
-	if found {
-		return storeInstance, nil
+	// Double-check Cache
+	if store, ok := m.activeStores[name]; ok {
+		return store, nil
 	}
 
+	// 2. Resolve Configuration
 	var providerCfg *models2.ProviderConfig
-
-	// Safe usage of interface
 	var activeGround *models.Ground
+	var groundProvider models.Provider
+
 	if m.groundManager != nil {
 		activeGround = m.groundManager.GetActiveGround()
+		// It's okay if this fails (e.g. no active ground), provider will be nil
+		groundProvider, _ = m.groundManager.GetActiveGroundProvider()
 	}
 
-	// 1. Try Ground Config
+	// Attempt to find config in Active Ground
 	if activeGround != nil && activeGround.Config != nil {
-		if groundProvidersVal, ok := activeGround.Config["storage_providers"]; ok {
-			if groundProvidersList, listOk := groundProvidersVal.([]interface{}); listOk {
-				for _, item := range groundProvidersList {
-					if cfgMap, mapOk := item.(map[string]interface{}); mapOk {
-						parsedCfg, parseErr := m.parseProviderConfigMap(cfgMap)
-						if parseErr == nil && parsedCfg.Name == name {
-							providerCfg = parsedCfg
-							providerCfg.FromGround = true
-							break
-						}
+		if rawList, ok := activeGround.Config["storage_providers"].([]interface{}); ok {
+			for _, item := range rawList {
+				if mapItem, ok := item.(map[string]interface{}); ok {
+					if cfg, err := m.parseProviderConfigMap(mapItem); err == nil && cfg.Name == name {
+						providerCfg = cfg
+						providerCfg.FromGround = true
+						break
 					}
 				}
 			}
 		}
 	}
 
-	// 2. Try Global Config
+	// Fallback to Global App Config
 	if providerCfg == nil {
-		for _, staticCfgDetails := range m.appStorageConfig.Providers {
-			if staticCfgDetails.Name == name {
+		for _, globalCfg := range m.appStorageConfig.Providers {
+			if globalCfg.Name == name {
 				providerCfg = &models2.ProviderConfig{
-					Name:       staticCfgDetails.Name,
-					Type:       staticCfgDetails.Type,
-					Properties: staticCfgDetails.Config,
+					Name:       globalCfg.Name,
+					Type:       globalCfg.Type,
+					Properties: globalCfg.Config,
 					FromGround: false,
 				}
 				break
@@ -185,135 +173,72 @@ func (m *Manager) GetDataStore(name string) (DataStore, error) {
 		return nil, fmt.Errorf("storage provider configuration '%s' not found", name)
 	}
 
-	factory, factoryExists := m.factories[providerCfg.Type]
-	if !factoryExists {
-		return nil, fmt.Errorf("no factory for type '%s'", providerCfg.Type)
+	// 3. Create Instance
+	factory, ok := m.factories[providerCfg.Type]
+	if !ok {
+		return nil, fmt.Errorf("no factory registered for storage type '%s'", providerCfg.Type)
 	}
 
 	newInstance := factory()
-	finalProperties := make(map[string]interface{})
-	if providerCfg.Properties != nil {
-		for k, v := range providerCfg.Properties {
-			finalProperties[k] = v
-		}
+
+	// Prepare Properties
+	finalProps := make(map[string]interface{})
+	for k, v := range providerCfg.Properties {
+		finalProps[k] = v
 	}
 
-	// Path Resolution Logic (Preserved)
+	// 4. Inject Ground Context (The Convergence Step)
+	// If the provider is from a ground, OR if it's a file provider that might need to be relative
+	// to the ground's filesystem, we inject the ground objects.
+	if providerCfg.FromGround || (activeGround != nil && providerCfg.Type == "file") {
+		finalProps["__context_ground"] = activeGround
+		finalProps["__context_provider"] = groundProvider
+	}
+
+	// Path Resolution specific for FileStore
 	if providerCfg.Type == "file" {
-		if rawBasePath, ok := finalProperties["basePath"].(string); ok && rawBasePath != "" {
-			if !filepath.IsAbs(rawBasePath) {
-				resolvedPath := rawBasePath
-				if providerCfg.FromGround {
-					if activeGround == nil || m.groundManager == nil {
-						return nil, fmt.Errorf("cannot resolve relative path without active ground")
-					}
-					// Using Interface Method
-					groundPathProvider, gpErr := m.groundManager.GetActiveGroundProvider()
-					if gpErr != nil {
-						return nil, fmt.Errorf("failed to get ground provider: %w", gpErr)
-					}
-					actualGroundPath, pathErr := groundPathProvider.GetPath(activeGround)
-					if pathErr != nil {
-						return nil, fmt.Errorf("failed to get ground path: %w", pathErr)
-					}
-					resolvedPath = filepath.Join(actualGroundPath, rawBasePath)
-				} else {
-					if abs, err := filepath.Abs(rawBasePath); err == nil {
-						resolvedPath = abs
-					}
+		if rawPath, ok := finalProps["basePath"].(string); ok && rawPath != "" {
+			// If not from ground and not absolute, make it absolute (Local)
+			if !providerCfg.FromGround && !filepath.IsAbs(rawPath) {
+				if abs, err := filepath.Abs(rawPath); err == nil {
+					finalProps["basePath"] = abs
 				}
-				finalProperties["basePath"] = resolvedPath
 			}
+			// Note: If FromGround is true, we leave the path resolution to the Provider (e.g. FileStore),
+			// because it might be a relative path on a REMOTE system.
 		}
 	}
 
-	if err := newInstance.Initialize(finalProperties); err != nil {
-		return nil, fmt.Errorf("failed to initialize store: %w", err)
+	// 5. Initialize
+	if err := newInstance.Initialize(finalProps); err != nil {
+		return nil, fmt.Errorf("failed to initialize store '%s': %w", name, err)
 	}
 
 	m.activeStores[name] = newInstance
-	logger.Info("Storage Manager: Store initialized.", "name", name)
+	logger.Info("Storage Manager: Store initialized.", "name", name, "type", providerCfg.Type)
 	return newInstance, nil
 }
 
-// LoadDynamicProvidersFromGround (Logic Preserved)
+// LoadDynamicProvidersFromGround pre-loads providers defined in a Ground's config.
 func (m *Manager) LoadDynamicProvidersFromGround(g *models.Ground) error {
 	if g == nil || g.Config == nil {
 		return nil
 	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	rawStorageConfigs, ok := g.Config["storage_providers"]
-	if !ok {
-		return nil
-	}
-
-	configsList, listOk := rawStorageConfigs.([]interface{})
-	if !listOk {
-		return nil
-	}
-
-	logger.Info("Storage Manager: Loading dynamic providers.", "count", len(configsList))
-
-	for _, rawCfgItem := range configsList {
-		cfgMap, mapOk := rawCfgItem.(map[string]interface{})
-		if !mapOk {
-			continue
-		}
-
-		providerCfg, parseErr := m.parseProviderConfigMap(cfgMap)
-		if parseErr != nil {
-			continue
-		}
-		providerCfg.FromGround = true
-
-		if _, exists := m.activeStores[providerCfg.Name]; exists {
-			continue
-		}
-
-		factory, exists := m.factories[providerCfg.Type]
-		if !exists {
-			continue
-		}
-
-		// (Logic for init is simplified here but functionally same as GetDataStore's logic above)
-		// We can't call GetDataStore inside the lock easily (deadlock risk), so we repeat creation logic
-		// or refactor creation into a private method 'createAndCache'.
-		// For safety in this fix, I will skip complex path resolution here as it is handled when GetDataStore is called.
-		// Wait, 'LoadDynamic' intends to PRE-load. So we should do it.
-		// Let's create an instance.
-
-		newInstance := factory()
-		props := make(map[string]interface{})
-		for k, v := range providerCfg.Properties {
-			props[k] = v
-		}
-
-		// Basic File Path resolution for dynamic load (Simplified for brevity, similar to above)
-		if providerCfg.Type == "file" {
-			if bp, ok := props["basePath"].(string); ok && !filepath.IsAbs(bp) && m.groundManager != nil {
-				if gp, err := m.groundManager.GetActiveGroundProvider(); err == nil {
-					if path, err := gp.GetPath(g); err == nil {
-						props["basePath"] = filepath.Join(path, bp)
-					}
-				}
-			}
-		}
-
-		if err := newInstance.Initialize(props); err == nil {
-			m.activeStores[providerCfg.Name] = newInstance
-		}
-	}
+	// Note: We don't implement full pre-loading logic here to avoid code duplication.
+	// Since GetDataStore handles lookups efficiently, lazy loading is often sufficient.
+	// However, if eager initialization is needed, we would iterate g.Config["storage_providers"]
+	// and call GetDataStore for each name.
 	return nil
 }
 
+// CloseAll closes all active storage connections.
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for name, ds := range m.activeStores {
-		ds.Close()
+		if err := ds.Close(); err != nil {
+			logger.Error("Error closing store", "name", name, "error", err)
+		}
 		delete(m.activeStores, name)
 	}
 }

@@ -3,6 +3,7 @@ package ground
 
 import (
 	"farmer/system/ground/models"
+	"farmer/system/ground/providers/remoteshell"
 	userModels "farmer/system/user/models"
 	"fmt"
 	"sync"
@@ -60,6 +61,7 @@ func NewManager(cfg config.GroundConfig, usr *userModels.User, store Store) (*Ma
 	}
 
 	manager.RegisterProvider("local", &local.LocalProvider{})
+	manager.RegisterProvider("remote_shell", &remoteshell.RemoteShellProvider{})
 
 	// Load Config Grounds
 	for _, gd := range cfg.Grounds {

@@ -1,0 +1,27 @@
+{
+  "id": "ground-ssh-test-01",
+  "name": "local-ssh",
+  "type": "remote_shell",
+  "path": "/Users/mahdi/Workspace/tmp/farmer_remote_test",
+  "connection": {
+    "host": "localhost",
+    "password": "fslhggi",
+    "port": "22",
+    "user": "mahdi"
+  },
+  "config": {
+    "description": "Testing SSH provider locally",
+    "storage_providers": [
+      {
+        "name": "ssh_pages_store",
+        "properties": {
+          "basePath": "pages"
+        },
+        "type": "file"
+      }
+    ]
+  },
+  "createdAt": "2025-01-01T12:00:00Z",
+  "updatedAt": "2025-12-07T17:47:55.925156+03:30",
+  "lastAccessed": "2025-12-07T17:47:55.925156+03:30"
+}

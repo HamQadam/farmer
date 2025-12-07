@@ -69,6 +69,16 @@ func (s *Shell) sttyEcho(enable bool) {
 	cmd.Run()
 }
 
+// Terminate handles the graceful shutdown of the shell.
+// It ensures the FarewellMessage is displayed before os.Exit is called.
+func (s *Shell) Terminate() {
+	s.stop()
+	fmt.Println() // Ensure a newline before the message
+	s.ShowMessage(s.config.FarewellMessage)
+	s.RestoreTerminal()
+	os.Exit(0)
+}
+
 func (s *Shell) Run(appCtx *ApplicationContext) error {
 	s.mu.Lock()
 	if s.isRunning {
@@ -83,7 +93,8 @@ func (s *Shell) Run(appCtx *ApplicationContext) error {
 	s.appContext.CommandRegistry = s.commandRegistry
 
 	s.ShowMessage(s.config.WelcomeMessage)
-	defer s.ShowMessage(s.config.FarewellMessage)
+	// Note: defer s.ShowMessage(...) works only if Run returns normally.
+	// Since we use os.Exit() for CLI termination, we must call Terminate() explicitly.
 
 	s.promptEngine = prompt.New(
 		s.executor,
@@ -95,10 +106,8 @@ func (s *Shell) Run(appCtx *ApplicationContext) error {
 		prompt.OptionAddKeyBind(prompt.KeyBind{
 			Key: prompt.ControlC,
 			Fn: func(b *prompt.Buffer) {
-				s.stop()
-				fmt.Println("\nExiting Farmer...")
-				s.RestoreTerminal()
-				os.Exit(0)
+				// Handle Ctrl+C gracefully using the configuration
+				s.Terminate()
 			},
 		}),
 	)
@@ -114,10 +123,9 @@ func (s *Shell) executor(inputLine string) {
 		return
 	}
 
+	// Handle direct text commands for exit (backup for registered command)
 	if inputLine == "exit" || inputLine == "quit" {
-		s.stop()
-		s.RestoreTerminal()
-		os.Exit(0)
+		s.Terminate()
 		return
 	}
 
@@ -191,9 +199,8 @@ func (s *Shell) executeInternalCommand(cmd Command, args []string) {
 		if errors.Is(err, context.Canceled) {
 			s.ShowMessage("Command cancelled.")
 		} else if errors.Is(err, ErrExitShell) {
-			s.stop()
-			s.RestoreTerminal()
-			os.Exit(0)
+			// This is triggered by the ExitCommand returning ErrExitShell
+			s.Terminate()
 		} else {
 			s.ShowError(fmt.Sprintf("executing '%s'", cmd.Name()), err)
 		}

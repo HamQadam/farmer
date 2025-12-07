@@ -1,0 +1,13 @@
+{
+  "id": "user-8ca623ba888db6c9",
+  "username": "mahdi",
+  "authSecret": "mahdi",
+  "authMethod": "password",
+  "permissions": [
+    "admin"
+  ],
+  "isActive": true,
+  "createdAt": "2025-12-07T17:20:16.076373+03:30",
+  "updatedAt": "2025-12-07T17:56:34.136592+03:30",
+  "lastLoginAt": "2025-12-07T17:56:34.136592+03:30"
+}
