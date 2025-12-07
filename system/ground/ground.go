@@ -44,103 +44,56 @@ type Store interface {
 	ListGrounds() ([]*models.Ground, error)
 }
 
-// NewManager creates and initializes a new ground Manager.
-// - cfg: The ground configuration section from the application's AppConfig.
-// - usr: The currently authenticated user, or nil if no user is authenticated yet.
-// It registers known ground providers (like LocalProvider) and loads initial ground definitions.
-// It also attempts to set a default active ground if one is configured.
-func NewManager(cfg config.GroundConfig, usr *userModels.User) (*Manager, error) {
-	// For now, we'll use an in-memory store for ground definitions.
-	// A persistent store (e.g., file-based) would be implemented separately.
-	// If cfg.PersistPath is set, a FileStore for grounds could be initialized here.
-	groundStore := NewMemoryStore() // Assumes NewMemoryStore is defined (e.g., in memory_store.go)
-	logger.Info("Ground Manager: Using in-memory store for ground definitions.")
+// NewManager now accepts a ready Store interface
+func NewManager(cfg config.GroundConfig, usr *userModels.User, store Store) (*Manager, error) {
+	if store == nil {
+		logger.Warn("Ground Manager: No store provided. Using in-memory.")
+		store = NewMemoryStore()
+	}
 
 	manager := &Manager{
 		appConfig:   cfg,
 		currentUser: usr,
 		providers:   make(map[models.Type]models.Provider),
-		grounds:     make(map[string]*models.Ground), // Initialize the map for known grounds
-		store:       groundStore,
+		grounds:     make(map[string]*models.Ground),
+		store:       store,
 	}
 
-	// Register built-in ground providers.
-	// Other providers (e.g., for remote grounds) would be registered similarly.
-	localProvider := &local.LocalProvider{}
-	manager.RegisterProvider(localProvider.Type(), localProvider) // local.Local is "local"
-	logger.Info("Ground Manager: LocalProvider registered.", "type", localProvider.Type())
+	manager.RegisterProvider("local", &local.LocalProvider{})
 
-	// Load predefined grounds from the application configuration (cfg.Grounds)
-	// and add them to the store and the in-memory cache.
+	// Load Config Grounds
 	for _, gd := range cfg.Grounds {
-		var ownerID string
+		if _, err := manager.store.GetGroundByName(gd.Name); err == nil {
+			continue
+		}
+		ownerID := ""
 		if usr != nil {
 			ownerID = usr.ID
 		}
-		// Create a new Ground object from the definition
+
 		newGround := &models.Ground{
-			ID:          "ground-" + utils.MustGenerateRandomID(8), // Generate a unique ID
-			Name:        gd.Name,
-			Type:        models.Type(gd.Type), // Convert string from config to ground.Type
-			Path:        gd.Path,
-			Connection:  gd.Connection,
-			Config:      gd.Config, // Ground-specific config map
-			OwnerUserID: ownerID,
-			CreatedAt:   time.Now(),
-			UpdatedAt:   time.Now(),
+			ID: "ground-" + utils.MustGenerateRandomID(8), Name: gd.Name, Type: models.Type(gd.Type),
+			Path: gd.Path, Connection: gd.Connection, Config: gd.Config, OwnerUserID: ownerID,
+			CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}
-
-		// Attempt to initialize the ground using its provider.
-		// This is important to do early, e.g., to resolve paths for local grounds.
-		provider, providerExists := manager.providers[newGround.Type]
-		if !providerExists {
-			logger.Error("Ground Manager: No provider registered for ground type during initial load.", "ground_name", newGround.Name, "type", newGround.Type)
-			// Decide whether to skip this ground or return an error. Skipping for now.
-			continue
+		if p, ok := manager.providers[newGround.Type]; ok {
+			p.Initialize(newGround)
 		}
-		if err := provider.Initialize(newGround); err != nil {
-			logger.Error("Ground Manager: Failed to initialize predefined ground.", "ground_name", newGround.Name, "type", newGround.Type, "error", err)
-			// Skip this ground if initialization fails.
-			continue
-		}
-
-		// Save to the persistent store (in-memory for now)
-		if err := manager.store.CreateGround(newGround); err != nil {
-			logger.Error("Ground Manager: Failed to save predefined ground to store.", "ground_name", newGround.Name, "error", err)
-			// Continue, but this ground won't be persisted.
-		}
-		manager.grounds[newGround.Name] = newGround // Add to in-memory cache
-		logger.Info("Ground Manager: Predefined ground loaded and initialized.", "ground_name", newGround.Name, "type", newGround.Type)
+		manager.store.CreateGround(newGround)
 	}
 
-	// Load any additional grounds from the persistent store (if it's different from initial config loading)
-	// For MemoryStore, this might reload what was just added, but for a real store, it's important.
-	// storedGrounds, err := manager.store.ListGrounds()
-	// if err != nil {
-	// 	logger.Error("Ground Manager: Failed to list grounds from store during init.", "error", err)
-	// 	// Non-fatal for now, might mean store is empty or inaccessible.
-	// } else {
-	// 	for _, sg := range storedGrounds {
-	// 		if _, existsInCache := manager.grounds[sg.Name]; !existsInCache {
-	// 			manager.grounds[sg.Name] = sg // Add if not already loaded from config
-	// 		}
-	// 	}
-	// }
+	// Load from Store
+	storedGrounds, _ := manager.store.ListGrounds()
+	for _, g := range storedGrounds {
+		manager.grounds[g.Name] = g
+	}
 
-	// Attempt to set the default active ground if specified in the configuration.
 	if cfg.DefaultGroundName != "" {
-		logger.Info("Ground Manager: Attempting to set default active ground.", "default_ground_name", cfg.DefaultGroundName)
 		if err := manager.SetActiveGround(cfg.DefaultGroundName); err != nil {
-			// This is a critical failure if a default ground is expected but cannot be activated.
-			logger.Error("Ground Manager: Failed to set default active ground.", "default_ground_name", cfg.DefaultGroundName, "error", err)
-			return nil, fmt.Errorf("failed to set default active ground '%s': %w", cfg.DefaultGroundName, err)
+			logger.Error("Failed to set default ground.", "error", err)
 		}
-		logger.Info("Ground Manager: Default active ground set successfully.", "ground_name", manager.activeGround.Name)
-	} else {
-		logger.Info("Ground Manager: No default ground name specified in configuration.")
 	}
 
-	logger.Info("Ground Manager initialized successfully.")
 	return manager, nil
 }
 

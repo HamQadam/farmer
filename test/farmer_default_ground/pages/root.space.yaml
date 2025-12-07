@@ -1,0 +1,13 @@
+id: root
+name: root
+description: Created via CLI
+rootNodes:
+  - id: welcome
+    label: Welcome to root
+    type: info
+    data: "This is a new space."
+  - id: back_home
+    label: Back Home
+    trigger: home
+    type: space_link
+    action: home

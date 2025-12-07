@@ -11,7 +11,7 @@ import (
 	"farmer/internal/logger"
 	"farmer/internal/utils" // For generating user IDs
 	"farmer/system/config"  // For UserConfig
-	"farmer/system/storage" // If using main storage system for users
+	//"farmer/system/storage/providers/file" // Import FileStore provider
 )
 
 // Manager handles user accounts, authentication, authorization, and session management.
@@ -24,80 +24,41 @@ type Manager struct {
 	mu            sync.RWMutex      // Mutex to protect concurrent access to currentUser
 }
 
-// NewManager creates a new user Manager.
-//   - cfg: User-specific configuration.
-//   - storageManager: The main application storage manager. If cfg.PersistPath is set
-//     and a dedicated user store is desired, this might be used to get a DataStore instance.
-//     Alternatively, if user data is stored via a simpler mechanism (e.g., a single JSON file
-//     managed outside the main storage system), this parameter's usage might differ or a
-//     pre-configured user.Store implementation could be passed directly.
-func NewManager(cfg config.UserConfig, storageManager *storage.Manager) (*Manager, error) {
-	var userStore Store
-	var _ error
-
-	// Determine how the user store should be initialized.
-	// Option 1: Use a dedicated file store if PersistPath is configured.
-	// Option 2: Use a named DataStore from the main storage.Manager.
-	// For this example, we'll lean towards a dedicated file store managed here for simplicity,
-	// but a real app might prefer integrating with the main storage.Manager.
-
-	if cfg.PersistPath != "" {
-		// Example: Initialize a file-based store if PersistPath is set.
-		// This assumes NewFileStore is a constructor for a user.Store implementation
-		// that uses a single file for persistence (e.g., users.json).
-		// You would need to create `filestore.go` in the user package for this.
-		// userStore, err = NewFileStore(cfg.PersistPath)
-		// if err != nil {
-		// 	logger.Error("User Manager: Failed to initialize file-based user store.", "path", cfg.PersistPath, "error", err)
-		// 	return nil, fmt.Errorf("failed to initialize user file store at %s: %w", cfg.PersistPath, err)
-		// }
-		// logger.Info("User Manager: Using file-based user store.", "path", cfg.PersistPath)
-
-		// For now, as NewFileStore is not yet defined, let's use an in-memory store
-		// and log a warning that persistence is not fully set up.
-		logger.Warn("User Manager: PersistPath is set, but NewFileStore is not implemented. Using in-memory store for users. User data will not persist across sessions.")
-		userStore = NewMemoryStore() // Assumes NewMemoryStore is defined (e.g., in memory_store.go)
-	} else {
-		// If no PersistPath, use an in-memory store.
-		logger.Info("User Manager: No PersistPath configured. Using in-memory store for users. User data will not persist.")
-		userStore = NewMemoryStore() // Assumes NewMemoryStore is defined
+// NewManager now accepts a ready-to-use Store interface.
+// Dependency Injection handles the FileStore creation in boot.
+func NewManager(cfg config.UserConfig, store Store) (*Manager, error) {
+	// If no store provided, fallback to memory
+	if store == nil {
+		logger.Warn("User Manager: No store provided. Using in-memory.")
+		store = NewMemoryStore()
 	}
 
-	// Ensure a default guest user exists if allowed and not present in the store.
+	// Ensure Default/Guest User Exists
 	if cfg.AllowGuest && cfg.DefaultUser != "" {
-		_, err := userStore.GetUserByUsername(cfg.DefaultUser)
+		_, err := store.GetUserByUsername(cfg.DefaultUser)
 		if errors.Is(err, ErrUserNotFound) {
-			logger.Info("User Manager: Default guest user not found, creating it.", "username", cfg.DefaultUser)
+			logger.Info("User Manager: Creating default guest user.", "username", cfg.DefaultUser)
 			guestUser := &models.User{
-				ID:          "guest-" + utils.MustGenerateRandomID(4), // Simple unique ID
+				ID:          "guest-" + utils.MustGenerateRandomID(4),
 				Username:    cfg.DefaultUser,
-				AuthMethod:  "none", // Guest users typically have no password
+				AuthMethod:  "none",
 				IsActive:    true,
-				Permissions: []string{"read_only_access", "admin"}, // Example minimal permissions
+				Permissions: []string{"read_only_access", "admin"},
 				CreatedAt:   time.Now(),
 				UpdatedAt:   time.Now(),
 			}
-			// No AuthSecret for "none" method.
-			if createErr := userStore.CreateUser(guestUser); createErr != nil {
-				logger.Error("User Manager: Failed to create default guest user.", "username", cfg.DefaultUser, "error", createErr)
-				// This might not be fatal, but it's a significant warning.
-			} else {
-				logger.Info("User Manager: Default guest user created successfully.", "username", cfg.DefaultUser)
-			}
-		} else if err != nil {
-			logger.Error("User Manager: Error checking for default guest user.", "username", cfg.DefaultUser, "error", err)
+			store.CreateUser(guestUser)
 		}
 	}
 
-	auth := NewAuthenticator(userStore)
+	auth := NewAuthenticator(store)
 
 	manager := &Manager{
 		config:        cfg,
-		store:         userStore,
+		store:         store,
 		authenticator: auth,
-		currentUser:   nil, // No user is authenticated initially
+		currentUser:   nil,
 	}
-	logger.Info("User Manager initialized successfully.")
 	return manager, nil
 }
 

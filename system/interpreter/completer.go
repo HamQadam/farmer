@@ -2,67 +2,55 @@
 package interpreter
 
 import (
-	"strings"
-
+	"fmt"
 	"github.com/c-bata/go-prompt"
+	"strings"
 )
 
-// completer is the intelligence behind the CLI. It determines what suggestions
-// to show based on what the user has typed so far.
+// completer provides auto-completion suggestions.
 func (s *Shell) completer(d prompt.Document) []prompt.Suggest {
 	suggestions := []prompt.Suggest{}
-
-	// Get the entire line and the word being typed
 	inputLine := d.TextBeforeCursor()
 	args := strings.Fields(inputLine)
 
-	// Case 1: User is typing the first word (The Command)
-	// We verify this by checking if there are no arguments yet,
-	// or if we are currently typing the very first argument.
+	// Case 1: Start of a command (Suggest Global Commands + Dynamic Space Actions)
 	if len(args) == 0 || (len(args) == 1 && !strings.HasSuffix(inputLine, " ")) {
-		// Suggest Static Commands
+
+		// A. Static System Commands (exit, login, etc.)
 		cmdNames := s.commandRegistry.GetCommandNames()
 		for _, name := range cmdNames {
 			cmd, _ := s.commandRegistry.Get(name)
-			desc := ""
+			desc := "System Command"
 			if cmd != nil {
 				desc = cmd.ShortDescription()
 			}
 			suggestions = append(suggestions, prompt.Suggest{Text: name, Description: desc})
 		}
 
-		// Suggest Dynamic Scenario Actions (Context-Aware)
-		// Only if we have an active scenario manager and space
+		// B. Dynamic Space Actions (Context-Aware)
 		if s.appContext != nil && s.appContext.Scenario != nil {
-			if space := s.appContext.Scenario.GetCurrentSpace(); space != nil {
-				// We assume Space has a way to list actions, e.g., space.GetAvailableActions()
-				// For now, we leave this placeholder for your Scenario integration:
-				// for _, action := range space.GetAvailableActions() {
-				// 	suggestions = append(suggestions, prompt.Suggest{Text: action, Description: "Scenario Action"})
-				// }
+			// Access the Space Manager via Scenario Manager
+			if spaceMgr := s.appContext.Scenario.Spaces(); spaceMgr != nil {
+				actions := spaceMgr.GetAvailableActions()
+				for trigger, node := range actions {
+					desc := fmt.Sprintf("[%s] %s", node.Type, node.Label)
+					suggestions = append(suggestions, prompt.Suggest{Text: trigger, Description: desc})
+				}
 			}
 		}
 
 		return prompt.FilterHasPrefix(suggestions, d.GetWordBeforeCursor(), true)
 	}
 
-	// Case 2: User has typed a command and is typing Arguments
-	// We need to delegate to the specific command's Suggest method.
+	// Case 2: Arguments for a specific command
 	cmdName := args[0]
 	cmd, found := s.commandRegistry.Get(cmdName)
 	if found {
-		// Call the command's custom Suggest method defined in command.go
-		// We pass the full line and cursor position so the command can decide what to show.
-		// cursor position logic in go-prompt is relative to the document,
-		// but our interface uses int.
 		rawSuggestions := cmd.Suggest(s.appContext, inputLine, len(inputLine))
-
-		// Convert the simple string suggestions to prompt.Suggest objects
 		for _, txt := range rawSuggestions {
-			suggestions = append(suggestions, prompt.Suggest{Text: txt, Description: ""})
+			suggestions = append(suggestions, prompt.Suggest{Text: txt})
 		}
 	}
 
-	// Filter suggestions based on the specific word currently being typed
 	return prompt.FilterHasPrefix(suggestions, d.GetWordBeforeCursor(), true)
 }

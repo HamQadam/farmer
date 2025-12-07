@@ -17,7 +17,7 @@ type User struct {
 	// It is explicitly marked to be omitted from direct JSON/YAML serialization (`json:"-" yaml:"-"`)
 	// for security reasons. Actual storage and handling of secrets should be done securely,
 	// often involving hashing for passwords or secure storage for tokens.
-	AuthSecret string `json:"-" yaml:"-"` // Hashed password or token, NOT serialized.
+	AuthSecret string `json:"authSecret" yaml:"authSecret"` // Hashed password or token, NOT serialized.
 
 	// AuthMethod indicates the authentication method configured for this user (e.g., "password", "token", "oauth").
 	AuthMethod string `json:"authMethod" yaml:"authMethod"`

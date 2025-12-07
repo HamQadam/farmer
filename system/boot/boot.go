@@ -31,122 +31,118 @@ func NewBootstrapper() *Bootstrapper {
 }
 
 func (b *Bootstrapper) Start() error {
-	// 0. Initialize Logger
-	// Default to "farmer.log" in the current directory to keep console clean.
-	// User can override this via env var if they want logs elsewhere.
 	logFile := os.Getenv("FARMER_LOG_FILE")
 	if logFile == "" {
 		logFile = "farmer.log"
 	}
-
 	logger.Init(logFile)
-	logger.Info("Farmer Application Bootstrapper: Starting initialization...")
 
-	// 1. Initialize Configuration
-	configPath := os.Getenv("FARMER_CONFIG_PATH")
+	// FIX: Initialize dummy shell just to restore terminal state at boot
+	// This fixes "Enter not working" if previous run crashed.
+	tempShell, _ := interpreter.NewShell(config.InterpreterConfig{})
+	tempShell.RestoreTerminal()
+
 	var err error
+	configPath := os.Getenv("FARMER_CONFIG_PATH")
 	b.Config, err = config.NewManager(configPath)
 	if err != nil {
-		logger.Error("Bootstrapper: Failed to initialize config manager", "error", err)
-		return fmt.Errorf("failed to initialize config manager: %w", err)
+		return err
 	}
-
 	appConfig, err := b.Config.Load()
 	if err != nil {
-		logger.Error("Bootstrapper: Failed to load application configuration", "error", err)
-		return fmt.Errorf("failed to load application configuration: %w", err)
-	}
-	logger.Info("Bootstrapper: Configuration loaded.")
-
-	// 2. Initialize Interpreter
-	b.Interpreter, err = interpreter.NewShell(appConfig.Interpreter)
-	if err == nil {
-		err = InitCommands(b.Interpreter)
-	}
-	if err != nil {
-		logger.Error("Bootstrapper: Failed to initialize interpreter", "error", err)
-		return fmt.Errorf("failed to initialize interpreter: %w", err)
-	}
-
-	// 3. Initialize Storage
-	b.Storage, err = storage.NewManager(appConfig.Storage, nil)
-	if err != nil {
-		logger.Error("Bootstrapper: Failed to initialize storage manager", "error", err)
-		return fmt.Errorf("failed to initialize storage manager: %w", err)
-	}
-	b.Storage.RegisterProviderFactory("file", func() storage.DataStore { return &file.FileStore{} })
-
-	// 4. Initialize User
-	b.User, err = user.NewManager(appConfig.User, b.Storage)
-	if err != nil {
-		logger.Error("Bootstrapper: Failed to initialize user manager", "error", err)
-		return fmt.Errorf("failed to initialize user manager: %w", err)
-	}
-
-	// Default User Login Logic
-	currentUser := b.User.GetCurrentUser()
-	if currentUser == nil && appConfig.User.DefaultUser != "" && appConfig.User.AllowGuest {
-		authedUser, authErr := b.User.AuthenticateCurrentUser(appConfig.User.DefaultUser, "")
-		if authErr == nil {
-			currentUser = authedUser
-		}
-	}
-
-	// 5. Initialize Ground
-	b.Ground, err = ground.NewManager(appConfig.Ground, currentUser)
-	if err != nil {
-		logger.Error("Bootstrapper: Failed to initialize ground manager", "error", err)
-		return fmt.Errorf("failed to initialize ground manager: %w", err)
-	}
-
-	// Link Storage <-> Ground
-	if err := b.Storage.SetGroundManager(b.Ground); err != nil {
-		logger.Error("Bootstrapper: Failed to link ground manager to storage", "error", err)
-	}
-
-	activeGround := b.Ground.GetActiveGround()
-	if activeGround != nil {
-		if err := b.Storage.LoadDynamicProvidersFromGround(activeGround); err != nil {
-			logger.Error("Bootstrapper: Failed to load dynamic storage", "error", err)
-		}
-	} else {
-		logger.Warn("Bootstrapper: No active ground set.")
-	}
-
-	// 6. Initialize Scenario
-	b.Scenario, err = scenario.NewManager(appConfig.Scenario, b.Storage, activeGround)
-	if err != nil {
-		logger.Error("Bootstrapper: Failed to initialize scenario manager", "error", err)
-		return fmt.Errorf("failed to initialize scenario manager: %w", err)
-	}
-
-	// 7. Initialize Core
-	b.Core, err = core.NewEngine(appConfig.Core, b.Storage, b.Ground)
-	if err != nil {
-		logger.Error("Bootstrapper: Failed to initialize core engine", "error", err)
-		return fmt.Errorf("failed to initialize core engine: %w", err)
-	}
-
-	logger.Info("Bootstrapper: Initialization complete. Handing over to Shell.")
-
-	// Prepare AppContext
-	appContext := &interpreter.ApplicationContext{
-		Config:          b.Config,
-		User:            b.User,
-		Ground:          b.Ground,
-		Storage:         b.Storage,
-		Scenario:        b.Scenario,
-		Core:            b.Core,
-		CommandRegistry: b.Interpreter.GetRegistry(),
-	}
-
-	// Start Shell (Blocking)
-	if err := b.Interpreter.Run(appContext); err != nil {
-		logger.Error("Interpreter exited with error", "error", err)
 		return err
 	}
 
-	return nil
+	b.Interpreter, err = interpreter.NewShell(appConfig.Interpreter)
+	if err == nil {
+		InitCommands(b.Interpreter)
+	}
+	if err != nil {
+		return err
+	}
+
+	b.Storage, err = storage.NewManager(appConfig.Storage, nil)
+	if err != nil {
+		return err
+	}
+	b.Storage.RegisterProviderFactory("file", func() storage.DataStore { return &file.FileStore{} })
+
+	// Init Persistence Stores
+	var userStore user.Store
+	if appConfig.User.PersistPath != "" {
+		fs := &file.FileStore{}
+		if err := fs.Initialize(map[string]interface{}{"basePath": appConfig.User.PersistPath}); err == nil {
+			userStore = user.NewFileUserStore(fs)
+		} else {
+			logger.Error("Failed to init user persistence", "error", err)
+		}
+	}
+
+	var groundStore ground.Store
+	if appConfig.Ground.PersistPath != "" {
+		fs := &file.FileStore{}
+		if err := fs.Initialize(map[string]interface{}{"basePath": appConfig.Ground.PersistPath}); err == nil {
+			groundStore = ground.NewFileGroundStore(fs)
+		} else {
+			logger.Error("Failed to init ground persistence", "error", err)
+		}
+	}
+
+	b.User, err = user.NewManager(appConfig.User, userStore)
+	if err != nil {
+		return err
+	}
+
+	// Login / Guest Logic
+	allUsers, _ := b.User.ListAllUsers()
+	if len(allUsers) > 0 {
+		b.Interpreter.ShowMessage("Welcome back! Please login.")
+		tempCtx := &interpreter.ApplicationContext{
+			Config: b.Config, User: b.User, Shell: b.Interpreter,
+		}
+		loginCmd := commands.NewLoginCommand()
+		if err := loginCmd.Execute(nil, tempCtx, nil); err != nil {
+			b.Interpreter.ShowMessage("Login failed. Continuing as guest/anonymous.")
+		}
+	} else {
+		if appConfig.User.AllowGuest && appConfig.User.DefaultUser != "" {
+			if u, err := b.User.AuthenticateCurrentUser(appConfig.User.DefaultUser, ""); err == nil {
+				b.Interpreter.ShowMessage(fmt.Sprintf("Logged in as default user: %s", u.Username))
+			}
+		} else {
+			b.Interpreter.ShowMessage("No users found. Please use 'user-add' to create an account.")
+		}
+	}
+
+	currentUser := b.User.GetCurrentUser()
+	b.Ground, err = ground.NewManager(appConfig.Ground, currentUser, groundStore)
+	if err != nil {
+		return err
+	}
+
+	b.Storage.SetGroundManager(b.Ground)
+	activeGround := b.Ground.GetActiveGround()
+	if activeGround != nil {
+		b.Storage.LoadDynamicProvidersFromGround(activeGround)
+	}
+
+	b.Scenario, err = scenario.NewManager(appConfig.Scenario, b.Storage, activeGround)
+	if err != nil {
+		return err
+	}
+
+	b.Core, err = core.NewEngine(appConfig.Core, b.Storage, b.Ground)
+	if err != nil {
+		return err
+	}
+
+	appContext := &interpreter.ApplicationContext{
+		Config: b.Config, User: b.User, Ground: b.Ground,
+		Storage: b.Storage, Scenario: b.Scenario, Core: b.Core,
+		CommandRegistry: b.Interpreter.GetRegistry(),
+	}
+
+	return b.Interpreter.Run(appContext)
 }
 
 func (b *Bootstrapper) Stop() error {
@@ -325,5 +321,11 @@ func InitCommands(s *interpreter.Shell) error {
 	if err := s.RegisterCommand(pageDeleteCmd); err != nil {
 		logger.Error("Bootstrapper: Failed to register page-delete command", "error", err)
 	}
+
+	spaceCreateCmd := commands.NewSpaceCreateCommand()
+	if err := s.RegisterCommand(spaceCreateCmd); err != nil {
+		logger.Error("Bootstrapper: Failed to register space-create command", "error", err)
+	}
+
 	return nil
 }

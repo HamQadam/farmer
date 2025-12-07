@@ -1,0 +1,43 @@
+{
+  "id": "ground-a809a0b13c7f6882",
+  "name": "default",
+  "type": "local",
+  "path": "/Users/mahdi/GolandProjects/farmer/test/farmer_default_ground",
+  "config": {
+    "description": "Default local ground for Farmer application.",
+    "storage_providers": [
+      {
+        "name": "default_pages_store",
+        "properties": {
+          "basePath": "pages"
+        },
+        "type": "file"
+      },
+      {
+        "name": "default_stages_store",
+        "properties": {
+          "basePath": "stages"
+        },
+        "type": "file"
+      },
+      {
+        "name": "default_history_store",
+        "properties": {
+          "basePath": "history"
+        },
+        "type": "file"
+      },
+      {
+        "name": "default_core_templates_store",
+        "properties": {
+          "basePath": "core_templates"
+        },
+        "type": "file"
+      }
+    ]
+  },
+  "ownerUserId": "guest-2ec34073",
+  "createdAt": "2025-12-07T04:37:24.806116+03:30",
+  "updatedAt": "2025-12-07T04:38:14.266981+03:30",
+  "lastAccessed": "2025-12-07T04:38:14.266981+03:30"
+}
