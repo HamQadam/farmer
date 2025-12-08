@@ -4,6 +4,7 @@ package boot
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"farmer/internal/logger"
 	"farmer/internal/utils"
@@ -56,7 +57,7 @@ func (b *Bootstrapper) Start() error {
 	if logFile == "" {
 		logFile = "farmer.log"
 	}
-	logger.Init(logFile)
+	logger.Init(filepath.Join(appConfig.Workspace.DefaultPath, logFile))
 
 	// 3. Temporary Shell for Terminal Restore
 	// Prevents terminal glitches if the previous session crashed.
