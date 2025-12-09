@@ -1,0 +1,13 @@
+id: home
+name: Home
+description: Default System Space
+rootNodes:
+  - id: welcome
+    label: Welcome
+    type: info
+    data: "Welcome to Farmer CLI. This is the default space."
+  - id: check_status
+    label: Check Status
+    trigger: status
+    type: command
+    action: core-process-status

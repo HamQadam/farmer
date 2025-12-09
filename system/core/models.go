@@ -201,4 +201,6 @@ type Process struct {
 
 	// GroundID is the ID of the ground within which this process was executed, if applicable.
 	GroundID string `json:"groundId,omitempty" yaml:"groundId,omitempty"`
+
+	CreatedAt time.Time `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
 }

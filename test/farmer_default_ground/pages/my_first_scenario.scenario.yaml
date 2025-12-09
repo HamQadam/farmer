@@ -1,0 +1,22 @@
+---
+createdAt: "2025-12-09T16:18:01Z"
+createdBy: guest
+title: My First Scenario.Scenario
+
+---
+id: my_first_scenario
+name: Welcome Flow
+description: A simple test scenario created dynamically.
+steps:
+  - id: step1
+    type: log_message
+    action: 'Starting the test scenario...'
+  - id: step2
+    type: prompt_user
+    action: 'Please enter your name:'
+  - id: step3
+    type: log_message
+    action: 'Hello {{ step2.output }}! Running system check...'
+  - id: step4
+    type: execute_command
+    action: whoami -v

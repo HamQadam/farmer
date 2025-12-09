@@ -1,0 +1,11 @@
+id: ping_check
+name: Network Health Check
+description: Pings google.com to check connectivity
+executor: shell
+steps:
+  - name: Check DNS
+    command: echo google.com
+    timeout: 5s
+  - name: Ping Google
+    command: echo google
+    ignoreErrors: false

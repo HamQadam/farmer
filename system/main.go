@@ -26,7 +26,7 @@ func main() {
 		// The logger should already be initialized by appBootstrapper.Start()
 		// If Start() hasn't been called or failed early, logger.Info might not work as expected.
 		// However, logger.Init() is idempotent.
-		logger.Init() // Ensure logger is available even if Start() failed early
+		logger.Init("farmer.log") // Ensure logger is available even if Start() failed early
 		logger.Info("Received shutdown signal.", "signal", sig.String())
 		if err := appBootstrapper.Stop(); err != nil {
 			logger.Error("Error during application graceful shutdown.", "error", err)

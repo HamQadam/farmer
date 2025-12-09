@@ -15,6 +15,8 @@ import (
 	"farmer/system/interpreter/commands"
 	"farmer/system/scenario"
 	"farmer/system/storage"
+	"farmer/system/storage/providers/api"      // Import API Provider
+	"farmer/system/storage/providers/database" // Import Database Provider
 	"farmer/system/storage/providers/file"
 	"farmer/system/user"
 )
@@ -57,6 +59,7 @@ func (b *Bootstrapper) Start() error {
 	if logFile == "" {
 		logFile = "farmer.log"
 	}
+	// appConfig.Workspace.DefaultPath is already resolved to absolute path by Config.Load()
 	logger.Init(filepath.Join(appConfig.Workspace.DefaultPath, logFile))
 
 	// 3. Temporary Shell for Terminal Restore
@@ -94,8 +97,10 @@ func (b *Bootstrapper) Start() error {
 	if err != nil {
 		return fmt.Errorf("storage manager init failed: %w", err)
 	}
-	// Register the generic 'file' provider which is used for almost everything.
+	// Register Storage Providers
 	b.Storage.RegisterProviderFactory("file", func() storage.DataStore { return &file.FileStore{} })
+	b.Storage.RegisterProviderFactory("database", func() storage.DataStore { return &database.SQLStore{} })
+	b.Storage.RegisterProviderFactory("api", func() storage.DataStore { return &api.APIStore{} }) // ADDED API HERE
 
 	// 7. Initialize User Manager
 	var userStore user.Store
@@ -117,10 +122,7 @@ func (b *Bootstrapper) Start() error {
 		return fmt.Errorf("user manager init failed: %w", err)
 	}
 
-	// 8. Handle User Login / Guest Access
-	b.handleLoginFlow(appConfig)
-
-	// 9. Initialize Ground Manager
+	// 8. Initialize Ground Manager
 	var groundStore ground.Store
 	if appConfig.Ground.PersistPath != "" {
 		fs := &file.FileStore{}
@@ -137,7 +139,7 @@ func (b *Bootstrapper) Start() error {
 		return fmt.Errorf("ground manager init failed: %w", err)
 	}
 
-	// 10. Converge Storage and Ground (Phase 2)
+	// 9. Converge Storage and Ground (Phase 2)
 	// Now that GroundManager is ready, we inject it into StorageManager.
 	// This enables storage providers to use the active Ground's connection (e.g., SSH).
 	b.Storage.SetGroundManager(b.Ground)
@@ -150,7 +152,7 @@ func (b *Bootstrapper) Start() error {
 		}
 	}
 
-	// 11. Initialize Scenario & Core Engines
+	// 10. Initialize Scenario & Core Engines
 	b.Scenario, err = scenario.NewManager(appConfig.Scenario, b.Storage, activeGround)
 	if err != nil {
 		return fmt.Errorf("scenario manager init failed: %w", err)
@@ -161,7 +163,7 @@ func (b *Bootstrapper) Start() error {
 		return fmt.Errorf("core engine init failed: %w", err)
 	}
 
-	// 12. Build Application Context and Run
+	// 11. Build Application Context and Run
 	appContext := &interpreter.ApplicationContext{
 		Config:          b.Config,
 		User:            b.User,
@@ -172,6 +174,9 @@ func (b *Bootstrapper) Start() error {
 		CommandRegistry: b.Interpreter.GetRegistry(),
 		Shell:           b.Interpreter,
 	}
+
+	// Handle Login Prompt if users exist or guest is allowed
+	b.handleLoginFlow(appConfig)
 
 	return b.Interpreter.Run(appContext)
 }
@@ -193,6 +198,7 @@ func (b *Bootstrapper) handleLoginFlow(cfg *config.AppConfig) {
 	} else {
 		// No users exist. Check for Guest/Default User configuration.
 		if cfg.User.AllowGuest && cfg.User.DefaultUser != "" {
+			// Try to authenticate default user (usually created by User Manager if configured)
 			if u, err := b.User.AuthenticateCurrentUser(cfg.User.DefaultUser, ""); err == nil {
 				b.Interpreter.ShowMessage(fmt.Sprintf("Logged in automatically as default user: %s", u.Username))
 			} else {
@@ -215,55 +221,71 @@ func (b *Bootstrapper) Stop() error {
 
 // InitCommands registers all available commands with the shell.
 func InitCommands(s *interpreter.Shell) error {
-	// Helper function to simplify registration and error logging
-	register := func(cmd interpreter.Command) {
-		if err := s.RegisterCommand(cmd); err != nil {
-			logger.Error("Bootstrapper: Failed to register command", "command", cmd.Name(), "error", err)
-		}
+	// List of all commands to register
+	cmds := []interpreter.Command{
+		// System
+		commands.NewExitCommand(),
+		commands.NewHelpCommand(),
+
+		// Auth
+		commands.NewLoginCommand(),
+		commands.NewLogoutCommand(),
+		commands.NewWhoamiCommand(),
+
+		// User Management
+		commands.NewUserAddCommand(),
+		commands.NewUserListCommand(),
+		commands.NewUserDeleteCommand(),
+		commands.NewUserSetActiveCommand(),
+		commands.NewUserUpdatePermissionsCommand(),
+
+		// Ground Management
+		commands.NewGroundListCommand(),
+		commands.NewGroundSelectCommand(),
+		commands.NewGroundCreateCommand(),
+		commands.NewGroundDeleteCommand(),
+		commands.NewGroundUpdateCommand(),
+
+		// Space Management
+		commands.NewSpaceListCommand(),
+		commands.NewSpaceSwitchCommand(),
+		commands.NewSpaceCreateCommand(),
+
+		// Page Management
+		commands.NewPageListCommand(),
+		commands.NewPageShowCommand(),
+		commands.NewPageCreateCommand(),
+		commands.NewPageDeleteCommand(),
+
+		// Stage Management
+		commands.NewStageShowCommand(),
+		commands.NewStageSetActiveCommand(),
+
+		// Core Process Management
+		commands.NewCoreTemplateListCommand(),
+		commands.NewCoreTemplateShowCommand(),
+		commands.NewCoreRunCommand(),
+		commands.NewCoreProcessStatusCommand(),
+		commands.NewCoreProcessLogsCommand(),
+		commands.NewCoreProcessCancelCommand(),
+
+		// Scenario Management
+		commands.NewScenarioListCommand(),
+		commands.NewScenarioRunCommand(),
+		commands.NewScenarioShowCommand(),
+
+		// Utilities
+		commands.NewJumpCommand(),
 	}
 
-	register(commands.NewExitCommand())
-	register(commands.NewHelpCommand())
-	register(commands.NewLoginCommand())
-	register(commands.NewLogoutCommand())
-	register(commands.NewWhoamiCommand())
-
-	register(commands.NewUserAddCommand())
-	register(commands.NewUserListCommand())
-	register(commands.NewUserDeleteCommand())
-	register(commands.NewUserSetActiveCommand())
-	register(commands.NewUserUpdatePermissionsCommand())
-
-	register(commands.NewGroundListCommand())
-	register(commands.NewGroundSelectCommand())
-	register(commands.NewGroundCreateCommand())
-	register(commands.NewGroundDeleteCommand())
-	register(commands.NewGroundUpdateCommand())
-
-	register(commands.NewSpaceListCommand())
-	register(commands.NewSpaceSwitchCommand())
-	register(commands.NewSpaceCreateCommand())
-
-	register(commands.NewPageListCommand())
-	register(commands.NewPageShowCommand())
-	register(commands.NewPageCreateCommand())
-	register(commands.NewPageDeleteCommand())
-
-	register(commands.NewStageShowCommand())
-	register(commands.NewStageSetActiveCommand())
-
-	register(commands.NewCoreTemplateListCommand())
-	register(commands.NewCoreTemplateShowCommand())
-	register(commands.NewCoreRunCommand())
-	register(commands.NewCoreProcessStatusCommand())
-	register(commands.NewCoreProcessLogsCommand())
-	register(commands.NewCoreProcessCancelCommand())
-
-	register(commands.NewScenarioListCommand())
-	register(commands.NewScenarioRunCommand())
-	register(commands.NewScenarioShowCommand())
-
-	register(commands.NewJumpCommand())
+	for _, cmd := range cmds {
+		if err := s.RegisterCommand(cmd); err != nil {
+			// Log error but continue registering others
+			logger.Error("Bootstrapper: Failed to register command", "command", cmd.Name(), "error", err)
+			// Return error if strict registration is required, otherwise just log
+			return err
+		}
+	}
 
 	return nil
 }

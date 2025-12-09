@@ -33,7 +33,7 @@ type Engine struct {
 
 // NewEngine creates and initializes a new Core Engine.
 // - cfg: Core-specific configuration from AppConfig.
-// - sm: The application's StorageManager, used to obtain DataStores for templates and potentially process persistence.
+// - sm: The application's StorageManager, used to obtain DataStores for templates.
 // - gm: The application's GroundManager, for providing ground context to executors.
 func NewEngine(cfg config.CoreConfig, sm *storage.Manager, gm *ground.Manager) (*Engine, error) {
 	if sm == nil {
@@ -50,8 +50,8 @@ func NewEngine(cfg config.CoreConfig, sm *storage.Manager, gm *ground.Manager) (
 		logger.Error("Core Engine: Failed to get DataStore for core templates.", "store_name", cfg.TemplateStoreName, "error", err)
 		return nil, fmt.Errorf("failed to get DataStore '%s' for core templates: %w", cfg.TemplateStoreName, err)
 	}
-	// The collection/path for TemplateLoader within its DataStore.
-	// If TemplateStoreName refers to a store whose basePath is already the templates dir, this can be "".
+
+	// Initialize TemplateLoader
 	templateLoader, err := NewTemplateLoader(templateDataStore, "") // Assuming "" for collection if store is specific
 	if err != nil {
 		logger.Error("Core Engine: Failed to initialize TemplateLoader.", "error", err)
@@ -59,35 +59,38 @@ func NewEngine(cfg config.CoreConfig, sm *storage.Manager, gm *ground.Manager) (
 	}
 
 	// Optional: Initialize a dedicated DataStore for persisting Process objects
+	// Currently commented out or set to nil as it requires configuration support
 	var processDataStore storage.DataStore
-	// processStoreName := "core_process_persistence_store" // Example, could be configurable
-	// processDataStore, err = sm.GetDataStore(processStoreName)
-	// if err != nil {
-	// 	logger.Warn("Core Engine: Failed to get DataStore for process persistence. Process state may not be saved.", "store_name", processStoreName, "error", err)
-	//     // Non-fatal, process persistence is optional
-	// }
+	// Example: processDataStore, _ = sm.GetDataStore("process_history_store")
 
 	engine := &Engine{
 		appCoreConfig:   cfg,
 		templateLoader:  templateLoader,
 		executors:       make(map[string]Executor),
 		activeProcesses: make(map[string]*Process),
-		storageManager:  sm, // Keep a reference if needed for other things
+		storageManager:  sm,
 		groundManager:   gm,
-		processStore:    processDataStore, // Will be nil if not configured/failed
-		// mu is zero-valued
+		processStore:    processDataStore,
 	}
 
-	// Register default/built-in executors. Others can be registered via RegisterExecutor.
+	// Register Default Executors
+	// 1. Shell Executor
 	shellExec := &ShellExecutor{}
-	engine.RegisterExecutor(shellExec) // Registers with shellExec.Type() which is "shell"
+	if err := engine.RegisterExecutor(shellExec); err != nil {
+		return nil, fmt.Errorf("failed to register shell executor: %w", err)
+	}
+
+	// 2. Docker Executor
+	dockerExec := &DockerExecutor{}
+	if err := engine.RegisterExecutor(dockerExec); err != nil {
+		return nil, fmt.Errorf("failed to register docker executor: %w", err)
+	}
 
 	logger.Info("Core Engine initialized.", "default_executor", cfg.DefaultExecutor, "template_store_name", cfg.TemplateStoreName)
 	return engine, nil
 }
 
-// RegisterExecutor adds an executor implementation (e.g., ShellExecutor, DockerExecutor)
-// to the engine's registry, making it available to run templates of that executor type.
+// RegisterExecutor adds an executor implementation to the engine's registry.
 func (e *Engine) RegisterExecutor(executor Executor) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -103,15 +106,11 @@ func (e *Engine) RegisterExecutor(executor Executor) error {
 }
 
 // RunProcess initiates the execution of a specified template with the given configuration.
-// - ctx: Parent context for the entire process execution (can be used for cancellation).
-// - templateID: The ID of the template to execute.
-// - procConfig: The runtime configuration data for the template.
-// - executedByUserID: ID of the user initiating the process.
-// Returns the unique ID of the created Process instance and an error if setup fails.
-// The actual execution happens asynchronously in a goroutine.
+// It returns the Process ID immediately, while execution happens in a goroutine.
 func (e *Engine) RunProcess(ctx context.Context, templateID string, procConfig ProcessConfig, executedByUserID string) (string, error) {
-	e.mu.Lock() // Lock for template loading and initial process map modification
+	e.mu.Lock() // Lock for template loading and process map update
 
+	// 1. Load Template
 	tmpl, err := e.templateLoader.LoadTemplate(templateID)
 	if err != nil {
 		e.mu.Unlock()
@@ -119,33 +118,27 @@ func (e *Engine) RunProcess(ctx context.Context, templateID string, procConfig P
 		return "", fmt.Errorf("failed to load template '%s': %w", templateID, err)
 	}
 
-	// TODO: Validate procConfig against tmpl.ConfigSchema if defined.
-	// if err := e.validateProcessConfig(procConfig, tmpl.ConfigSchema); err != nil {
-	// 	e.mu.Unlock()
-	// 	return "", fmt.Errorf("%w: for template '%s': %v", ErrInvalidConfig, templateID, err)
-	// }
-
+	// 2. Determine Executor
 	executorType := tmpl.Executor
 	if executorType == "" {
-		executorType = e.appCoreConfig.DefaultExecutor // Use default executor if template doesn't specify
-		if executorType == "" {                        // Still no executor? Error.
+		executorType = e.appCoreConfig.DefaultExecutor
+		if executorType == "" {
 			e.mu.Unlock()
-			return "", fmt.Errorf("template '%s' does not specify an executor, and no default executor is configured", tmpl.ID)
+			return "", fmt.Errorf("template '%s' has no executor and no default is set", tmpl.ID)
 		}
-		logger.Debug("Core Engine.RunProcess: Using default executor for template.", "template_id", tmpl.ID, "executor_type", executorType)
 	}
 
 	executor, exists := e.executors[executorType]
 	if !exists {
 		e.mu.Unlock()
-		logger.Error("Core Engine.RunProcess: Executor not found for type specified in template.", "template_id", tmpl.ID, "executor_type", executorType)
-		return "", fmt.Errorf("%w: type '%s' for template '%s'", ErrExecutorNotFound, executorType, tmpl.ID)
+		return "", fmt.Errorf("%w: type '%s'", ErrExecutorNotFound, executorType)
 	}
 
-	processID := "proc-" + utils.MustGenerateRandomID(12) // Generate a unique process ID
+	// 3. Create Process Object
+	processID := "proc-" + utils.MustGenerateRandomID(12)
 
 	var groundID string
-	activeGround := e.groundManager.GetActiveGround() // Safe if groundManager is nil
+	activeGround := e.groundManager.GetActiveGround()
 	if activeGround != nil {
 		groundID = activeGround.ID
 	}
@@ -155,229 +148,170 @@ func (e *Engine) RunProcess(ctx context.Context, templateID string, procConfig P
 		TemplateID:       tmpl.ID,
 		TemplateVersion:  tmpl.Version,
 		Config:           procConfig,
-		Status:           StatusScheduled, // Or StatusPending if there's a queueing mechanism
+		Status:           StatusScheduled,
 		StatusMessage:    "Process scheduled for execution.",
 		ExecutedByUserID: executedByUserID,
 		GroundID:         groundID,
-		Logs:             make([]string, 0, 10), // Pre-allocate some log capacity
+		Logs:             make([]string, 0, 20),
+		CreatedAt:        time.Now().UTC(),
 	}
-	proc.Logs = append(proc.Logs, fmt.Sprintf("[%s] Process %s created and scheduled. Template: %s, User: %s, Ground: %s",
-		time.Now().UTC().Format(time.RFC3339Nano), proc.ID, tmpl.ID, executedByUserID, groundID))
+	proc.Logs = append(proc.Logs, fmt.Sprintf("[%s] Process scheduled. Template: %s, Executor: %s",
+		time.Now().UTC().Format(time.RFC3339), tmpl.ID, executorType))
 
 	e.activeProcesses[processID] = proc
-	e.mu.Unlock() // Unlock before starting goroutine
+	e.mu.Unlock() // Unlock before starting the goroutine
 
-	logger.Info("Core Engine.RunProcess: Process created and scheduled for asynchronous execution.",
-		"process_id", processID, "template_id", tmpl.ID, "executor_type", executorType)
-
-	// Run the execution in a goroutine so it doesn't block the caller.
-	// TODO: Implement a worker pool or concurrency limiting based on e.appCoreConfig.MaxConcurrentJobs.
+	// 4. Run Asynchronously
 	go func() {
-		// The executor.Execute method is responsible for updating proc.Status, Logs, Timestamps, etc.
-		// It should also handle the parent context 'ctx' for cancellation.
+		// Context handling: use background or passed context?
+		// If 'ctx' is cancelled, the process should cancel.
+		// We pass 'ctx' directly to execute.
+
+		// Get Ground Provider context safely
 		var groundProvider models.Provider
-		if activeGround != nil && e.groundManager != nil { // Ensure groundManager itself is not nil
+		if activeGround != nil && e.groundManager != nil {
 			var gpErr error
 			groundProvider, gpErr = e.groundManager.GetActiveGroundProvider()
 			if gpErr != nil {
-				// Log this, the executor might still run but without ground context.
-				logger.Warn("Core Engine (goroutine): Could not get ground provider for active ground.", "process_id", proc.ID, "ground_name", activeGround.Name, "error", gpErr)
+				logger.Warn("Core Engine: Could not get ground provider for execution.", "process_id", processID, "error", gpErr)
 			}
 		}
 
+		// Execute
 		execErr := executor.Execute(ctx, proc, tmpl, groundProvider, activeGround)
 
-		// Final status update might have already been done by executor.Execute.
-		// This is a fallback or final check.
-		e.mu.Lock() // Lock for updating process map, even if just status
+		e.mu.Lock()
+		defer e.mu.Unlock()
+
+		// Final Status Update
 		if execErr != nil {
-			if proc.Status != StatusFailed && proc.Status != StatusCancelled && proc.Status != StatusTimeout {
+			// If not already in a terminal state (like Cancelled/Timeout)
+			if proc.Status != StatusCancelled && proc.Status != StatusTimeout && proc.Status != StatusFailed {
 				proc.Status = StatusFailed
 				proc.StatusMessage = fmt.Sprintf("Execution failed: %v", execErr)
 				proc.ErrorMessage = execErr.Error()
 			}
-			logger.Error("Core Engine (goroutine): Process execution finished with error.", "process_id", proc.ID, "error", execErr, "final_status", proc.Status)
+			logger.Error("Core Engine: Process finished with error.", "process_id", processID, "error", execErr)
 		} else {
-			if proc.Status != StatusCompleted && proc.Status != StatusCancelled && proc.Status != StatusTimeout { // Ensure it's not already set to a terminal state by context
+			// Success
+			if proc.Status != StatusCancelled && proc.Status != StatusTimeout {
 				proc.Status = StatusCompleted
-				proc.StatusMessage = "Execution completed successfully."
+				proc.StatusMessage = "Process execution completed successfully."
 			}
-			logger.Info("Core Engine (goroutine): Process execution finished.", "process_id", proc.ID, "final_status", proc.Status)
+			logger.Info("Core Engine: Process finished successfully.", "process_id", processID)
 		}
-		if proc.EndedAt.IsZero() { // Ensure EndedAt is set
+
+		// Ensure timestamps
+		if proc.EndedAt.IsZero() {
 			proc.EndedAt = time.Now().UTC()
 		}
-		if proc.StartedAt.IsZero() && (proc.Status == StatusCompleted || proc.Status == StatusFailed || proc.Status == StatusTimeout || proc.Status == StatusCancelled) {
-			// If StartedAt was somehow missed but process ended, set it to EndedAt for duration calculation.
-			proc.StartedAt = proc.EndedAt
-		}
-		if !proc.StartedAt.IsZero() && !proc.EndedAt.IsZero() && proc.EndedAt.After(proc.StartedAt) {
+		if !proc.StartedAt.IsZero() {
 			proc.DurationNs = proc.EndedAt.Sub(proc.StartedAt).Nanoseconds()
 		}
 
-		// Persist final process state if processStore is configured
+		// Persist if store is available
 		if e.processStore != nil {
-			if errPersist := e.persistProcessState(proc); errPersist != nil {
-				logger.Error("Core Engine (goroutine): Failed to persist final process state.", "process_id", proc.ID, "error", errPersist)
-			}
+			e.persistProcessState(proc)
 		}
-		e.mu.Unlock()
-
-		// Optional: Remove from activeProcesses map after a certain retention period or if persisted.
-		// For now, keep them in activeProcesses for status checks.
 	}()
 
 	return processID, nil
 }
 
-// GetProcessStatus retrieves the current status and details of a process by its ID.
-// It checks the in-memory map of active/recent processes.
-// TODO: If not in memory, try to load from persistent storage (e.processStore).
+// GetProcessStatus retrieves the status of a process.
 func (e *Engine) GetProcessStatus(processID string) (*Process, error) {
 	e.mu.RLock()
 	proc, exists := e.activeProcesses[processID]
 	e.mu.RUnlock()
 
 	if !exists {
-		// Try to load from persistent store if configured
+		// Try loading from persistent store
 		if e.processStore != nil {
-			logger.Debug("Core Engine.GetProcessStatus: Process not in active map, trying persistent store.", "process_id", processID)
-			loadedProc, errLoad := e.loadProcessState(processID)
-			if errLoad == nil && loadedProc != nil {
+			loadedProc, err := e.loadProcessState(processID)
+			if err == nil && loadedProc != nil {
 				return loadedProc, nil
 			}
-			if errLoad != nil && !errors.Is(errLoad, storage.ErrKeyNotFound) { // Log actual errors, not just not found
-				logger.Error("Core Engine.GetProcessStatus: Error loading process state from store.", "process_id", processID, "error", errLoad)
-			}
 		}
-		logger.Warn("Core Engine.GetProcessStatus: Process not found in active map or persistent store.", "process_id", processID)
-		return nil, fmt.Errorf("%w: process ID '%s'", ErrProcessNotFound, processID)
-	}
-	// Return a copy to prevent external modification of the cached object
-	procCopy := *proc
-	if proc.Config != nil { // Deep copy config map
-		procCopy.Config = make(ProcessConfig)
-		for k, v := range proc.Config {
-			procCopy.Config[k] = v
-		}
-	}
-	if proc.Logs != nil { // Deep copy logs slice
-		procCopy.Logs = make([]string, len(proc.Logs))
-		copy(procCopy.Logs, proc.Logs)
-	}
-	if proc.ArtifactsProduced != nil { // Deep copy artifacts map
-		procCopy.ArtifactsProduced = make(map[string]string)
-		for k, v := range proc.ArtifactsProduced {
-			procCopy.ArtifactsProduced[k] = v
-		}
+		return nil, ErrProcessNotFound
 	}
 
+	// Return a copy to be safe
+	procCopy := *proc
+	// Deep copy logs
+	if proc.Logs != nil {
+		logsCopy := make([]string, len(proc.Logs))
+		copy(logsCopy, proc.Logs)
+		procCopy.Logs = logsCopy
+	}
 	return &procCopy, nil
 }
 
-// ListTemplates available to the engine via its TemplateLoader.
+// ListTemplates lists available templates from the loader.
 func (e *Engine) ListTemplates() ([]string, error) {
 	if e.templateLoader == nil {
-		return nil, fmt.Errorf("template loader not initialized in Core Engine")
+		return nil, fmt.Errorf("template loader not initialized")
 	}
 	return e.templateLoader.ListAvailableTemplateIDs()
 }
 
-// persistProcessState saves the state of a Process object to the configured processStore.
-func (e *Engine) persistProcessState(proc *Process) error {
-	if e.processStore == nil {
-		return fmt.Errorf("process persistence store not configured")
-	}
-	if proc == nil {
-		return fmt.Errorf("cannot persist a nil process")
-	}
-
-	procData, err := json.MarshalIndent(proc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal process state for ID '%s': %w", proc.ID, err)
-	}
-
-	// Store under a "processes" collection, using proc.ID as the key.
-	err = e.processStore.Set("processes", proc.ID, procData)
-	if err != nil {
-		return fmt.Errorf("failed to save process state for ID '%s' to store: %w", proc.ID, err)
-	}
-	logger.Debug("Core Engine: Process state persisted.", "process_id", proc.ID)
-	return nil
-}
-
-// loadProcessState loads a Process object from the configured processStore.
-func (e *Engine) loadProcessState(processID string) (*Process, error) {
-	if e.processStore == nil {
-		return nil, fmt.Errorf("process persistence store not configured")
-	}
-
-	procData, err := e.processStore.Get("processes", processID)
-	if err != nil {
-		if errors.Is(err, storage.ErrKeyNotFound) {
-			return nil, fmt.Errorf("%w: process ID '%s' in persistent store", ErrProcessNotFound, processID)
-		}
-		return nil, fmt.Errorf("error reading process state for ID '%s' from store: %w", processID, err)
-	}
-
-	var proc Process
-	if err := json.Unmarshal(procData, &proc); err != nil {
-		return nil, fmt.Errorf("error unmarshalling process state for ID '%s': %w", processID, err)
-	}
-	logger.Debug("Core Engine: Process state loaded from persistent store.", "process_id", processID)
-	return &proc, nil
-}
-
-// CancelProcess attempts to cancel a running process by its ID.
-// This relies on the process's context being respected by its executor.
-func (e *Engine) CancelProcess(processID string) error {
-	e.mu.RLock() // Read lock to find the process
-	proc, exists := e.activeProcesses[processID]
-	e.mu.RUnlock()
-
-	if !exists {
-		return fmt.Errorf("%w: process ID '%s' not found in active processes for cancellation", ErrProcessNotFound, processID)
-	}
-
-	// How to cancel? The context passed to executor.Execute is the key.
-	// If the goroutine running executor.Execute stored a cancelFunc for its context, we could call it.
-	// This requires a more complex tracking of running goroutines and their cancel functions.
-	// For now, this is a conceptual placeholder.
-	// A simpler approach might be to set a flag on the `proc` object that the executor checks.
-	// Or, if the parent context passed to RunProcess has a cancel function, that could be used
-	// if the processID maps back to that specific cancellable context.
-
-	// This is a simplified cancellation attempt.
-	// A robust implementation would involve managing the context's cancel function for each process.
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if proc.Status == StatusRunning || proc.Status == StatusScheduled || proc.Status == StatusPending {
-		proc.Status = StatusCancelled
-		proc.StatusMessage = "Process cancellation requested by user."
-		proc.EndedAt = time.Now().UTC()
-		if !proc.StartedAt.IsZero() {
-			proc.DurationNs = proc.EndedAt.Sub(proc.StartedAt).Nanoseconds()
-		}
-		logger.Info("Core Engine: Process cancellation requested.", "process_id", processID)
-		// The actual stopping of the command depends on the executor respecting its context.
-		// If the executor's context was derived from a cancellable parent context specific to this process,
-		// calling that cancel function here would be the way.
-		// For now, we just update the status. The executor's step loop should check ctx.Done().
-		if e.processStore != nil {
-			e.persistProcessState(proc) // Persist the cancelled state
-		}
-		return nil
-	}
-	return fmt.Errorf("process '%s' is not in a cancellable state (current status: %s)", processID, proc.Status)
-}
-
-// GetTemplateDefinition loads and returns a complete Template definition by its ID.
+// GetTemplateDefinition returns the full template object.
 func (e *Engine) GetTemplateDefinition(templateID string) (*Template, error) {
 	if e.templateLoader == nil {
-		return nil, fmt.Errorf("template loader not initialized in Core Engine")
+		return nil, fmt.Errorf("template loader not initialized")
 	}
-	// The TemplateLoader's LoadTemplate method already returns *Template
 	return e.templateLoader.LoadTemplate(templateID)
 }
 
-// TODO: Implement validateProcessConfig(procConfig ProcessConfig, schema map[string]interface{}) error
+// CancelProcess attempts to cancel a running process.
+func (e *Engine) CancelProcess(processID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	proc, exists := e.activeProcesses[processID]
+	if !exists {
+		return ErrProcessNotFound
+	}
+
+	if proc.Status == StatusRunning || proc.Status == StatusScheduled || proc.Status == StatusPending {
+		proc.Status = StatusCancelled
+		proc.StatusMessage = "Cancellation requested by user."
+		proc.EndedAt = time.Now().UTC()
+
+		logger.Info("Core Engine: Process cancelled.", "process_id", processID)
+
+		if e.processStore != nil {
+			e.persistProcessState(proc)
+		}
+		return nil
+	}
+
+	return fmt.Errorf("process '%s' is not in a cancellable state (status: %s)", processID, proc.Status)
+}
+
+// --- Persistence Helpers ---
+
+func (e *Engine) persistProcessState(proc *Process) error {
+	if e.processStore == nil {
+		return nil
+	}
+	data, err := json.MarshalIndent(proc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return e.processStore.Set("processes", proc.ID, data)
+}
+
+func (e *Engine) loadProcessState(processID string) (*Process, error) {
+	if e.processStore == nil {
+		return nil, errors.New("no process store")
+	}
+	data, err := e.processStore.Get("processes", processID)
+	if err != nil {
+		return nil, err
+	}
+	var proc Process
+	if err := json.Unmarshal(data, &proc); err != nil {
+		return nil, err
+	}
+	return &proc, nil
+}

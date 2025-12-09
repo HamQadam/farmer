@@ -54,7 +54,7 @@ func (se *ShellExecutor) Type() string {
 
 // Execute runs the shell commands defined in the template's steps.
 // It iterates through each step, prepares the command, executes it,
-// captures output, and updates the Process state.
+// captures output, and updates the Process state including Artifacts verification.
 func (se *ShellExecutor) Execute(
 	ctx context.Context,
 	proc *Process,
@@ -89,9 +89,6 @@ func (se *ShellExecutor) Execute(
 		}
 		logger.Debug("ShellExecutor: No active ground or provider. Base working directory set to Farmer's CWD.", "process_id", proc.ID, "base_wd", baseWorkingDir)
 	}
-
-	// TODO: Implement dependency resolution for steps (DependsOn) if templates define a DAG.
-	// For now, execute steps sequentially.
 
 	var overallErr error
 	for i, step := range tmpl.Steps {
@@ -132,31 +129,27 @@ func (se *ShellExecutor) Execute(
 
 		if step.Script != "" {
 			// For scripts, write to a temporary file and execute that file.
-			// This is OS-dependent (e.g., #!/bin/bash for Linux/macOS, .bat/.ps1 for Windows).
-			// For simplicity, assume scripts are shell-agnostic or for the default system shell.
-			// This is a basic implementation.
 			tmpFile, err := os.CreateTemp("", "farmer-script-*.sh") // TODO: Make extension OS-aware
 			if err != nil {
 				overallErr = fmt.Errorf("step '%s': failed to create temporary script file: %w", step.Name, err)
 				proc.Logs = append(proc.Logs, fmt.Sprintf("Error: %v", overallErr))
+				stepCancel()
 				if !step.IgnoreErrors {
 					break
-				} else {
-					logger.Warn("ShellExecutor: Ignoring error in step.", "process_id", proc.ID, "step_name", step.Name)
-					continue
 				}
+				logger.Warn("ShellExecutor: Ignoring error in step.", "process_id", proc.ID, "step_name", step.Name)
+				continue
 			}
 			if _, err := tmpFile.WriteString(step.Script); err != nil {
 				tmpFile.Close()
 				os.Remove(tmpFile.Name())
 				overallErr = fmt.Errorf("step '%s': failed to write to temporary script file: %w", step.Name, err)
 				proc.Logs = append(proc.Logs, fmt.Sprintf("Error: %v", overallErr))
+				stepCancel()
 				if !step.IgnoreErrors {
 					break
-				} else {
-					logger.Warn("ShellExecutor: Ignoring error in step.", "process_id", proc.ID, "step_name", step.Name)
-					continue
 				}
+				continue
 			}
 			tmpFile.Close()
 			os.Chmod(tmpFile.Name(), 0700) // Make executable for user
@@ -170,9 +163,7 @@ func (se *ShellExecutor) Execute(
 			cmdName = step.Arguments[0]
 			cmdArgs = step.Arguments[1:]
 		} else if commandToRun != "" {
-			// Basic parsing of commandToRun if it contains spaces.
-			// A proper shell-like parser would be better here.
-			parts := strings.Fields(commandToRun) // This is a naive split
+			parts := strings.Fields(commandToRun) // Naive split
 			if len(parts) > 0 {
 				cmdName = parts[0]
 				cmdArgs = parts[1:]
@@ -182,46 +173,29 @@ func (se *ShellExecutor) Execute(
 		} else {
 			overallErr = fmt.Errorf("step '%s': no command, script, or arguments specified", step.Name)
 			proc.Logs = append(proc.Logs, fmt.Sprintf("Error: %v", overallErr))
+			stepCancel()
 			if !step.IgnoreErrors {
 				break
-			} else {
-				logger.Warn("ShellExecutor: Ignoring error in step.", "process_id", proc.ID, "step_name", step.Name)
-				continue
 			}
-		}
-
-		if cmdName == "" {
-			overallErr = fmt.Errorf("step '%s': command name could not be determined", step.Name)
-			proc.Logs = append(proc.Logs, fmt.Sprintf("Error: %v", overallErr))
-			if !step.IgnoreErrors {
-				break
-			} else {
-				logger.Warn("ShellExecutor: Ignoring error in step.", "process_id", proc.ID, "step_name", step.Name)
-				continue
-			}
+			continue
 		}
 
 		// TODO: Substitute ProcessConfig variables into cmdName, cmdArgs, step.WorkingDir, step.Environment.
-		// Example: cmdName = substituteVars(cmdName, proc.Config)
 
 		execCmd := exec.CommandContext(stepCtx, cmdName, cmdArgs...)
 
 		// Set working directory for the command.
 		if step.WorkingDir != "" {
-			// If relative, join with baseWorkingDir (which is absolute).
-			// If absolute, use as is.
 			if filepath.IsAbs(step.WorkingDir) {
 				execCmd.Dir = step.WorkingDir
 			} else {
 				execCmd.Dir = filepath.Join(baseWorkingDir, step.WorkingDir)
 			}
-			// Ensure the directory exists
 			if err := os.MkdirAll(execCmd.Dir, 0755); err != nil {
-				// Log this but don't necessarily fail the step if MkdirAll fails, exec.Command will fail if dir is bad.
 				proc.Logs = append(proc.Logs, fmt.Sprintf("Warning: Could not ensure working directory '%s' for step '%s': %v", execCmd.Dir, step.Name, err))
 			}
 		} else {
-			execCmd.Dir = baseWorkingDir // Default to ground's path or Farmer's CWD
+			execCmd.Dir = baseWorkingDir
 		}
 		proc.Logs = append(proc.Logs, fmt.Sprintf("Info: Step '%s' executing in directory: %s", step.Name, execCmd.Dir))
 		proc.Logs = append(proc.Logs, fmt.Sprintf("Info: Step '%s' command: %s %s", step.Name, cmdName, strings.Join(cmdArgs, " ")))
@@ -229,7 +203,6 @@ func (se *ShellExecutor) Execute(
 		// Set environment variables.
 		execCmd.Env = os.Environ() // Inherit current environment
 		for key, val := range step.Environment {
-			// val = substituteVars(val, proc.Config) // Substitute config vars in env values
 			execCmd.Env = append(execCmd.Env, fmt.Sprintf("%s=%s", key, val))
 		}
 
@@ -240,18 +213,16 @@ func (se *ShellExecutor) Execute(
 		// Start the command.
 		err := execCmd.Start()
 		if err != nil {
-			stepCancel() // Important to call cancel if Start fails
+			stepCancel()
 			overallErr = fmt.Errorf("step '%s': failed to start command '%s': %w", step.Name, cmdName, err)
 			proc.Logs = append(proc.Logs, fmt.Sprintf("Error: %v", overallErr))
 			if !step.IgnoreErrors {
 				break
-			} else {
-				logger.Warn("ShellExecutor: Ignoring error in step.", "process_id", proc.ID, "step_name", step.Name)
-				continue
 			}
+			continue
 		}
 
-		// Wait for the command to finish or context to be done (timeout/cancellation).
+		// Wait for the command to finish.
 		done := make(chan error, 1)
 		go func() {
 			done <- execCmd.Wait()
@@ -260,27 +231,22 @@ func (se *ShellExecutor) Execute(
 		var stepErr error
 		select {
 		case <-stepCtx.Done(): // Step timed out or was cancelled
-			// Context is done, try to kill the process.
-			// execCmd.Process.Kill() is not guaranteed to work on all OS or for child processes.
 			if killErr := execCmd.Process.Kill(); killErr != nil {
 				logger.Error("ShellExecutor: Failed to kill process after step context done.", "process_id", proc.ID, "step_name", step.Name, "error", killErr)
 			}
-			<-done // Wait for the go routine to exit to avoid leaks
-
+			<-done // Wait for the go routine to exit
 			if errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
 				stepErr = fmt.Errorf("step '%s' timed out", step.Name)
-				proc.Status = StatusTimeout // Mark overall process status if a step times out and isn't ignored
+				proc.Status = StatusTimeout
 			} else {
 				stepErr = fmt.Errorf("step '%s' cancelled: %w", step.Name, stepCtx.Err())
-				// If parent context was cancelled, overall process status might already be set.
 			}
-			logger.Warn("ShellExecutor: Step context done.", "process_id", proc.ID, "step_name", step.Name, "error", stepCtx.Err())
-		case errFromWait := <-done: // Command completed (successfully or with error)
+		case errFromWait := <-done: // Command completed
 			stepErr = errFromWait
 		}
-		stepCancel() // Clean up step-specific context resources.
+		stepCancel()
 
-		// Append Stdout and Stderr to process logs
+		// Append Output logs
 		if stdoutBuf.Len() > 0 {
 			proc.Logs = append(proc.Logs, fmt.Sprintf("Stdout from step '%s':\n%s", step.Name, stdoutBuf.String()))
 		}
@@ -293,7 +259,6 @@ func (se *ShellExecutor) Execute(
 
 		if stepErr != nil {
 			if exitErr, ok := stepErr.(*exec.ExitError); ok {
-				// Command returned non-zero exit code
 				status := exitErr.Sys().(syscall.WaitStatus)
 				proc.Logs = append(proc.Logs, fmt.Sprintf("[%s] Error: Step '%s' failed with exit code %d. Duration: %s. Error: %v",
 					stepEndTime.Format(time.RFC3339Nano), step.Name, status.ExitStatus(), stepDuration, stepErr))
@@ -303,51 +268,56 @@ func (se *ShellExecutor) Execute(
 			}
 
 			if !step.IgnoreErrors {
-				overallErr = stepErr // Record the first critical error
+				overallErr = stepErr
 				proc.StatusMessage = fmt.Sprintf("Failed on step '%s': %v", step.Name, stepErr)
-				break // Stop processing further steps
-			} else {
-				proc.Logs = append(proc.Logs, fmt.Sprintf("Info: Step '%s' failed but IgnoreErrors is true. Continuing.", step.Name))
-				logger.Warn("ShellExecutor: Ignoring error in step due to IgnoreErrors=true.", "process_id", proc.ID, "step_name", step.Name, "error", stepErr)
+				break
 			}
+			proc.Logs = append(proc.Logs, fmt.Sprintf("Info: Step '%s' failed but IgnoreErrors is true. Continuing.", step.Name))
 		} else {
 			proc.Logs = append(proc.Logs, fmt.Sprintf("[%s] Step '%s' completed successfully. Duration: %s.",
 				stepEndTime.Format(time.RFC3339Nano), step.Name, stepDuration))
 		}
-		// TODO: Handle step.Outputs to capture artifacts or set variables for next steps.
 	} // End of steps loop
+
+	// Artifacts Collection Logic (Added for full loop support)
+	if overallErr == nil && len(tmpl.ArtifactsProduced) > 0 {
+		proc.Logs = append(proc.Logs, "Verifying produced artifacts...")
+		proc.ArtifactsProduced = make(map[string]string)
+		for _, art := range tmpl.ArtifactsProduced {
+			artPath := art.Path
+			if !filepath.IsAbs(artPath) {
+				artPath = filepath.Join(baseWorkingDir, artPath)
+			}
+			// Verify file existence
+			if _, err := os.Stat(artPath); err == nil {
+				proc.ArtifactsProduced[art.Name] = artPath
+				proc.Logs = append(proc.Logs, fmt.Sprintf("Artifact captured: '%s' -> %s", art.Name, artPath))
+			} else {
+				msg := fmt.Sprintf("Warning: Expected artifact '%s' not found at '%s'.", art.Name, artPath)
+				proc.Logs = append(proc.Logs, msg)
+				logger.Warn("ShellExecutor: "+msg, "process_id", proc.ID)
+			}
+		}
+	}
 
 	proc.EndedAt = time.Now().UTC()
 	proc.DurationNs = proc.EndedAt.Sub(proc.StartedAt).Nanoseconds()
 
 	if overallErr != nil {
-		// If proc.Status isn't already set to a more specific failure (like Timeout/Cancelled)
 		if proc.Status == StatusRunning || proc.Status == StatusPending || proc.Status == StatusScheduled {
 			proc.Status = StatusFailed
 		}
-		// proc.StatusMessage is already set from the failing step
-		proc.ErrorMessage = overallErr.Error() // Store technical error
-		logger.Error("ShellExecutor: Process execution failed.", "process_id", proc.ID, "template_id", tmpl.ID, "error", overallErr)
+		proc.ErrorMessage = overallErr.Error()
 		return overallErr
 	}
 
-	// If overallErr is nil, but status was set to Timeout/Cancelled by context, that's the final status.
-	if proc.Status == StatusRunning { // If loop completed and no errors and not cancelled/timeout
+	if proc.Status == StatusRunning {
 		proc.Status = StatusCompleted
 		proc.StatusMessage = "Process completed successfully."
 	}
 	proc.Logs = append(proc.Logs, fmt.Sprintf("[%s] Process %s finished with status: %s. Duration: %s.",
 		proc.EndedAt.Format(time.RFC3339Nano), proc.ID, proc.Status, time.Duration(proc.DurationNs)))
-	logger.Info("ShellExecutor: Process execution finished.", "process_id", proc.ID, "template_id", tmpl.ID, "status", proc.Status)
 
-	// TODO: Process tmpl.ArtifactsProduced: verify or collect artifacts.
-
+	logger.Info("ShellExecutor: Process execution finished.", "process_id", proc.ID, "status", proc.Status)
 	return nil
 }
-
-// substituteVars is a placeholder for a function that would replace {{ .configKey }}
-// style variables in strings with values from proc.Config.
-// func substituteVars(input string, config ProcessConfig) string {
-//   // Implementation using text/template or similar
-//   return input
-// }

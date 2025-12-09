@@ -84,6 +84,9 @@ func (m *Manager) Load() (*AppConfig, error) {
 	} else {
 		// Create default file if not exists
 		fmt.Printf("Config file not found. Creating default at %s\n", m.configFilePath)
+		// We resolve paths BEFORE saving default so the saved file has absolute paths (optional preference)
+		// but usually we save the abstract defaults and let resolve happen on Load.
+		// Saving default:
 		if err := m.save(cfg); err != nil {
 			return nil, fmt.Errorf("failed to save default config: %w", err)
 		}
@@ -101,21 +104,24 @@ func (m *Manager) Load() (*AppConfig, error) {
 	return m.appConfig, nil
 }
 
-// resolveWorkspacePaths normalizes paths. If a path is relative, it is anchored
-// to the Workspace.DefaultPath.
+// resolveWorkspacePaths normalizes paths.
+// It anchors the default relative path to the User Home Directory to ensure a global workspace.
 func (m *Manager) resolveWorkspacePaths(cfg *AppConfig) {
-	// Default workspace to user's home directory if not set
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "." // Fallback only if home dir is unreadable
+	}
+
+	// 1. Resolve the Workspace Root
 	if cfg.Workspace.DefaultPath == "" {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			cfg.Workspace.DefaultPath = filepath.Join(home, ".farmer_workspace")
-		} else {
-			cfg.Workspace.DefaultPath = "./farmer_workspace" // Fallback
-		}
+		cfg.Workspace.DefaultPath = filepath.Join(home, ".farmer_workspace")
+	} else if !filepath.IsAbs(cfg.Workspace.DefaultPath) {
+		// If path is relative (e.g. ".farmer_workspace"), anchor it to HOME
+		cfg.Workspace.DefaultPath = filepath.Join(home, cfg.Workspace.DefaultPath)
 	}
 	wsPath := cfg.Workspace.DefaultPath
 
-	// Helper to anchor relative paths to workspace
+	// 2. Helper to anchor relative sub-paths to the Workspace Root
 	anchor := func(path string, defaultSubDir string) string {
 		if path == "" {
 			return filepath.Join(wsPath, defaultSubDir)
@@ -126,7 +132,7 @@ func (m *Manager) resolveWorkspacePaths(cfg *AppConfig) {
 		return filepath.Join(wsPath, path)
 	}
 
-	// Anchor critical paths to the workspace
+	// 3. Anchor critical paths
 	cfg.User.PersistPath = anchor(cfg.User.PersistPath, "users")
 	cfg.Ground.PersistPath = anchor(cfg.Ground.PersistPath, "grounds")
 	cfg.Interpreter.HistoryFile = anchor(cfg.Interpreter.HistoryFile, "history.log")
@@ -151,7 +157,6 @@ func (m *Manager) overrideWithEnv(cfg *AppConfig) {
 	}
 
 	// Add more overrides here as needed.
-	// In a more advanced version, this could use reflection to map "FARMER_SECTION_KEY".
 }
 
 // save writes the current configuration to disk.

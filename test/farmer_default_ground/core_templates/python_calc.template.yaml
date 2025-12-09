@@ -1,0 +1,7 @@
+id: python_calc
+name: Python Calculation
+executor: docker
+steps:
+  - name: Calculate Pi
+    command: python:3.9-alpine
+    arguments: ["python", "-c", "import math; print(math.pi)"]

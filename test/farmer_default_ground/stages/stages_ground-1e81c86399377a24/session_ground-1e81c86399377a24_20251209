@@ -1,0 +1,162 @@
+{
+  "id": "session_ground-1e81c86399377a24_20251209",
+  "name": "session_ground-1e81c86399377a24_20251209",
+  "entries": [
+    {
+      "id": "entry-b15d4503b243ab95",
+      "timestamp": "2025-12-09T16:40:10.763414Z",
+      "type": "scenario_start",
+      "source": "scenario_manager",
+      "data": {
+        "params": {},
+        "scenario_id": "my_first_scenario",
+        "scenario_name": "Welcome Flow"
+      },
+      "tags": [
+        "scenario",
+        "start"
+      ]
+    },
+    {
+      "id": "entry-16dabb12c5ce17f2",
+      "timestamp": "2025-12-09T16:40:10.763825Z",
+      "type": "step_start",
+      "source": "scenario_manager",
+      "data": {
+        "action": "Starting the test scenario...",
+        "result": null,
+        "step_id": "step1",
+        "step_index": 0,
+        "type": "log_message"
+      },
+      "tags": [
+        "step"
+      ]
+    },
+    {
+      "id": "entry-1586de0b6a29686f",
+      "timestamp": "2025-12-09T16:40:10.763956Z",
+      "type": "step_success",
+      "source": "scenario_manager",
+      "data": {
+        "action": "Starting the test scenario...",
+        "result": null,
+        "step_id": "step1",
+        "step_index": 0,
+        "type": "log_message"
+      },
+      "tags": [
+        "step"
+      ]
+    },
+    {
+      "id": "entry-91193703199851ca",
+      "timestamp": "2025-12-09T16:40:10.764044Z",
+      "type": "step_start",
+      "source": "scenario_manager",
+      "data": {
+        "action": "Please enter your name:",
+        "result": "mahdi",
+        "step_id": "step2",
+        "step_index": 1,
+        "type": "prompt_user"
+      },
+      "tags": [
+        "step"
+      ]
+    },
+    {
+      "id": "entry-ce2c03d014dda271",
+      "timestamp": "2025-12-09T16:40:14.739545Z",
+      "type": "step_success",
+      "source": "scenario_manager",
+      "data": {
+        "action": "Please enter your name:",
+        "result": "mahdi",
+        "step_id": "step2",
+        "step_index": 1,
+        "type": "prompt_user"
+      },
+      "tags": [
+        "step"
+      ]
+    },
+    {
+      "id": "entry-ad9007001085138e",
+      "timestamp": "2025-12-09T16:40:14.739991Z",
+      "type": "step_start",
+      "source": "scenario_manager",
+      "data": {
+        "action": "Hello {{ step2.output }}! Running system check...",
+        "result": null,
+        "step_id": "step3",
+        "step_index": 2,
+        "type": "log_message"
+      },
+      "tags": [
+        "step"
+      ]
+    },
+    {
+      "id": "entry-d0eb42d80d094b7a",
+      "timestamp": "2025-12-09T16:40:14.740497Z",
+      "type": "step_success",
+      "source": "scenario_manager",
+      "data": {
+        "action": "Hello {{ step2.output }}! Running system check...",
+        "result": null,
+        "step_id": "step3",
+        "step_index": 2,
+        "type": "log_message"
+      },
+      "tags": [
+        "step"
+      ]
+    },
+    {
+      "id": "entry-31607fcfe2ec798d",
+      "timestamp": "2025-12-09T16:40:14.740601Z",
+      "type": "step_start",
+      "source": "scenario_manager",
+      "data": {
+        "action": "whoami -v",
+        "result": null,
+        "step_id": "step4",
+        "step_index": 3,
+        "type": "execute_command"
+      },
+      "tags": [
+        "step"
+      ]
+    },
+    {
+      "id": "entry-13f19cff5d635cf0",
+      "timestamp": "2025-12-09T16:40:14.740819Z",
+      "type": "step_success",
+      "source": "scenario_manager",
+      "data": {
+        "action": "whoami -v",
+        "result": null,
+        "step_id": "step4",
+        "step_index": 3,
+        "type": "execute_command"
+      },
+      "tags": [
+        "step"
+      ]
+    },
+    {
+      "id": "entry-068003c5933a222f",
+      "timestamp": "2025-12-09T16:40:14.740908Z",
+      "type": "scenario_complete",
+      "source": "scenario_manager",
+      "data": {
+        "scenario_id": "my_first_scenario"
+      },
+      "tags": [
+        "scenario",
+        "complete"
+      ]
+    }
+  ]
+}

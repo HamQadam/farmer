@@ -49,7 +49,6 @@ func NewShell(cfg config.InterpreterConfig) (*Shell, error) {
 
 func (s *Shell) GetRegistry() *CommandRegistry { return s.commandRegistry }
 
-// RestoreTerminal resets terminal to sane state.
 func (s *Shell) RestoreTerminal() {
 	cmd := exec.Command("stty", "sane")
 	cmd.Stdin = os.Stdin
@@ -57,7 +56,6 @@ func (s *Shell) RestoreTerminal() {
 	cmd.Run()
 }
 
-// sttyEcho controls terminal echo. enable=false hides input (for passwords in Boot mode).
 func (s *Shell) sttyEcho(enable bool) {
 	arg := "echo"
 	if !enable {
@@ -69,11 +67,9 @@ func (s *Shell) sttyEcho(enable bool) {
 	cmd.Run()
 }
 
-// Terminate handles the graceful shutdown of the shell.
-// It ensures the FarewellMessage is displayed before os.Exit is called.
 func (s *Shell) Terminate() {
 	s.stop()
-	fmt.Println() // Ensure a newline before the message
+	fmt.Println()
 	s.ShowMessage(s.config.FarewellMessage)
 	s.RestoreTerminal()
 	os.Exit(0)
@@ -93,8 +89,6 @@ func (s *Shell) Run(appCtx *ApplicationContext) error {
 	s.appContext.CommandRegistry = s.commandRegistry
 
 	s.ShowMessage(s.config.WelcomeMessage)
-	// Note: defer s.ShowMessage(...) works only if Run returns normally.
-	// Since we use os.Exit() for CLI termination, we must call Terminate() explicitly.
 
 	s.promptEngine = prompt.New(
 		s.executor,
@@ -106,7 +100,6 @@ func (s *Shell) Run(appCtx *ApplicationContext) error {
 		prompt.OptionAddKeyBind(prompt.KeyBind{
 			Key: prompt.ControlC,
 			Fn: func(b *prompt.Buffer) {
-				// Handle Ctrl+C gracefully using the configuration
 				s.Terminate()
 			},
 		}),
@@ -123,7 +116,6 @@ func (s *Shell) executor(inputLine string) {
 		return
 	}
 
-	// Handle direct text commands for exit (backup for registered command)
 	if inputLine == "exit" || inputLine == "quit" {
 		s.Terminate()
 		return
@@ -176,30 +168,34 @@ func (s *Shell) executor(inputLine string) {
 
 func (s *Shell) executeInternalCommand(cmd Command, args []string) {
 	cmdCtx, cancelCmd := context.WithCancel(context.Background())
-	defer cancelCmd()
+	// No defer cancelCmd() here to avoid premature cancellation logic trigger
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 
+	// Goroutine to handle Ctrl+C
 	go func() {
 		select {
 		case <-sigChan:
+			// Only print if signal is received
 			fmt.Println("\nCancelling command...")
 			cancelCmd()
 		case <-cmdCtx.Done():
+			// Normal exit, do nothing
 		}
 	}()
 
 	err := cmd.Execute(cmdCtx, s.appContext, args)
 
+	// Cleanup
+	cancelCmd() // Ensure context is closed
 	signal.Stop(sigChan)
-	close(sigChan)
+	close(sigChan) // This might trigger the select if not careful, but execution is done
 
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			s.ShowMessage("Command cancelled.")
 		} else if errors.Is(err, ErrExitShell) {
-			// This is triggered by the ExitCommand returning ErrExitShell
 			s.Terminate()
 		} else {
 			s.ShowError(fmt.Sprintf("executing '%s'", cmd.Name()), err)
@@ -207,43 +203,24 @@ func (s *Shell) executeInternalCommand(cmd Command, args []string) {
 	}
 }
 
-// --- IO Helpers ---
-
 func (s *Shell) Ask(promptMsg string) (string, error) {
 	fmt.Fprint(s.writer, promptMsg+" ")
-	// In Boot mode (Cooked), OS handles echo.
-	// In Shell mode (Raw), we must echo manually.
 	return s.readBytesUntilNewline(false, s.isRunning)
 }
 
 func (s *Shell) AskSecret(promptMsg string) (string, error) {
 	fmt.Fprint(s.writer, promptMsg+" ")
-
-	// If in Boot mode (Cooked), disable OS echo to hide password
 	if !s.isRunning {
 		s.sttyEcho(false)
-		defer s.sttyEcho(true) // Re-enable echo after reading
-		// We still need manual echo for '*' if we want stars,
-		// but standard stty -echo hides everything.
-		// To show stars in Cooked mode is hard without switching to Raw.
-		// Easier: Accept hidden input (no stars) in Boot, or force Raw mode logic.
-		// Let's rely on our manual reader which handles masking IF we prevent OS echo.
+		defer s.sttyEcho(true)
 	}
-
-	// Always use manual echo logic for secrets to print '*'
-	// The readBytesUntilNewline logic below will print '*' if isSecret is true.
-	// But in Cooked mode with `stty -echo`, we won't see duplicates.
 	val, err := s.readBytesUntilNewline(true, true)
-
 	if !s.isRunning {
-		fmt.Fprintln(s.writer) // Print newline after secret in boot mode
+		fmt.Fprintln(s.writer)
 	}
 	return val, err
 }
 
-// readBytesUntilNewline
-// isSecret: if true, prints '*' instead of char.
-// manualEcho: if true, we print characters ourselves. If false, we assume OS does it.
 func (s *Shell) readBytesUntilNewline(isSecret bool, manualEcho bool) (string, error) {
 	var line []byte
 	buf := make([]byte, 1)
@@ -288,11 +265,6 @@ func (s *Shell) readBytesUntilNewline(isSecret bool, manualEcho bool) (string, e
 				} else {
 					fmt.Fprint(s.writer, string(b))
 				}
-			} else if isSecret {
-				// Special case: Boot mode, stty -echo is active (OS echo off).
-				// We want stars, so we MUST manual echo even if manualEcho was false passed in logic?
-				// Actually, for AskSecret we passed manualEcho=true.
-				// So this block handles the stars.
 			}
 		}
 	}

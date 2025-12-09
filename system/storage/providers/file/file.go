@@ -2,6 +2,7 @@
 package file
 
 import (
+	"errors" // Added for errors.Is
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,7 +25,6 @@ type FileStore struct {
 }
 
 // Initialize configures the FileStore.
-// It checks for injected context ("__context_ground", "__context_provider") to determine mode.
 func (fs *FileStore) Initialize(properties map[string]interface{}) error {
 	// 1. Extract Context (if available)
 	if g, ok := properties["__context_ground"].(*models.Ground); ok {
@@ -48,7 +48,6 @@ func (fs *FileStore) Initialize(properties map[string]interface{}) error {
 	// 3. Setup Directory
 	if fs.groundProvider != nil {
 		// Proxy Mode: Ensure remote directory exists via provider.
-		// We rely on the provider to handle path separators/logic appropriate for the remote system.
 		logger.Debug("FileStore: Initializing in Proxy Mode (via Ground Provider).", "ground", fs.ground.Name)
 		if err := fs.groundProvider.Mkdir(fs.ground, fs.basePath); err != nil {
 			return fmt.Errorf("FileStore: failed to ensure remote directory: %w", err)
@@ -56,7 +55,6 @@ func (fs *FileStore) Initialize(properties map[string]interface{}) error {
 	} else {
 		// Local Mode: Ensure local directory exists.
 		logger.Debug("FileStore: Initializing in Local Mode.")
-		// Ensure path is absolute for consistency in local mode.
 		absPath, err := filepath.Abs(fs.basePath)
 		if err != nil {
 			return fmt.Errorf("FileStore: failed to resolve absolute path: %w", err)
@@ -72,7 +70,6 @@ func (fs *FileStore) Initialize(properties map[string]interface{}) error {
 	return nil
 }
 
-// Mode returns a string indicating the current operation mode.
 func (fs *FileStore) Mode() string {
 	if fs.groundProvider != nil {
 		return "proxy/remote"
@@ -82,15 +79,7 @@ func (fs *FileStore) Mode() string {
 
 func (fs *FileStore) Type() string { return "file" }
 
-// resolvePath combines the base path with the collection and key.
-// It attempts to prevent basic path traversal.
 func (fs *FileStore) resolvePath(collection, key string) string {
-	// Note: filepath.Join uses the OS separator. This works fine for Local mode.
-	// For Proxy mode, if the remote system uses a different separator (e.g. Windows vs Linux),
-	// the GroundProvider is responsible for handling it or we assume forward slash compatibility.
-	// For now, we assume filepath.Join is sufficient as Go handles this well.
-
-	// If collection is empty, map directly to base path (root of store).
 	if collection == "" {
 		return filepath.Join(fs.basePath, key)
 	}
@@ -103,7 +92,15 @@ func (fs *FileStore) Get(collection string, key string) ([]byte, error) {
 
 	if fs.groundProvider != nil {
 		// Delegate to Ground Provider
-		return fs.groundProvider.ReadFile(fs.ground, path)
+		data, err := fs.groundProvider.ReadFile(fs.ground, path)
+		if err != nil {
+			// FIX: Translate provider's NotExist error to storage.ErrKeyNotFound
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, storage.ErrKeyNotFound
+			}
+			return nil, err
+		}
+		return data, nil
 	}
 
 	// Local Operation
@@ -124,7 +121,6 @@ func (fs *FileStore) Set(collection string, key string, value []byte) error {
 
 	if fs.groundProvider != nil {
 		// Delegate to Ground Provider
-		// First ensure the directory exists on the remote end
 		if err := fs.groundProvider.Mkdir(fs.ground, dir); err != nil {
 			return fmt.Errorf("failed to create parent dir on ground: %w", err)
 		}
@@ -135,7 +131,6 @@ func (fs *FileStore) Set(collection string, key string, value []byte) error {
 	if err := utils.EnsureDir(dir); err != nil {
 		return fmt.Errorf("failed to create local parent dir: %w", err)
 	}
-	// Write with owner read/write permissions
 	return os.WriteFile(path, value, 0640)
 }
 
@@ -145,7 +140,15 @@ func (fs *FileStore) Delete(collection string, key string) error {
 
 	if fs.groundProvider != nil {
 		// Delegate to Ground Provider
-		return fs.groundProvider.Rm(fs.ground, path, false)
+		err := fs.groundProvider.Rm(fs.ground, path, false)
+		if err != nil {
+			// FIX: Translate provider's NotExist error to storage.ErrKeyNotFound
+			if errors.Is(err, os.ErrNotExist) {
+				return storage.ErrKeyNotFound
+			}
+			return err
+		}
+		return nil
 	}
 
 	// Local Operation
@@ -153,24 +156,32 @@ func (fs *FileStore) Delete(collection string, key string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	// Note: os.Remove returns nil if success, error if fail.
+	// If it didn't exist, we usually want to return ErrKeyNotFound to be consistent with interface,
+	// but standard os.Remove returns error if not exist.
+	if os.IsNotExist(err) {
+		return storage.ErrKeyNotFound
+	}
 	return nil
 }
 
 // List returns a list of keys in a collection matching the prefix.
 func (fs *FileStore) List(collection string, prefix string) ([]string, error) {
-	// For listing, we usually list the directory corresponding to the collection
 	targetPath := fs.resolvePath(collection, "")
 
 	if fs.groundProvider != nil {
 		// Delegate to Ground Provider
 		files, err := fs.groundProvider.ListFiles(fs.ground, targetPath)
 		if err != nil {
+			// FIX: Translate NotExist to ErrCollectionNotFound
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, storage.ErrCollectionNotFound
+			}
 			return nil, err
 		}
 
 		var keys []string
 		for _, f := range files {
-			// Filter: only files (not dirs) and match prefix
 			if !f.IsDir && strings.HasPrefix(f.Name, prefix) {
 				keys = append(keys, f.Name)
 			}
@@ -198,7 +209,5 @@ func (fs *FileStore) List(collection string, prefix string) ([]string, error) {
 
 // Close performs any necessary cleanup.
 func (fs *FileStore) Close() error {
-	// No explicit cleanup needed for file stores (handles are closed after Read/Write).
-	// If GroundProvider needs cleanup, it is handled by GroundManager teardown.
 	return nil
 }

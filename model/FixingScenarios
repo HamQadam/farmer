@@ -1,0 +1,19 @@
+now project is on good step, it need one things to be able start scenario logic fixing.
+
+it need to handle workspaces directory at the global level,
+
+it now whenever starts make a directory on that path as its workspace, it need to handel it on a global way
+something like ~/.farmer_workspace etc
+
+this is make user able to work with a same configuration whenever that runs the cli.
+
+
+after it we need to make scenarios and stage logic and core finalize.
+
+i need to make this cli stateful and manage pages and scenarios and jobs and new commands.
+
+it must be able to make new commands and new scenarios dynamically on the runtime.
+
+it must manage stages and can handle resource management, manage commands,
+we need to make it finalize for all implementations and make an stable version, it must be able to run
+any commands on runtime or a series from scenarios.
